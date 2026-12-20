@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use chrono::Local;
+use chrono::{Datelike, Local, NaiveDateTime};
 use iced::futures::{SinkExt, Stream};
 use iced::widget::{button, container, row, scrollable, sensor, space, text};
 use iced::{Center, Element, Fill, Task, border, color, window};
@@ -11,7 +11,6 @@ use crate::{Message, tray};
 
 pub const HEIGHT: u32 = 40;
 const INSET: i32 = 4;
-const FORMAT: &str = "%a, %b %d  %H:%M";
 
 #[derive(Clone, Debug)]
 pub struct Output {
@@ -116,7 +115,13 @@ fn centered(width: f32, center: f32) -> (i32, i32) {
 }
 
 pub fn now() -> String {
-    Local::now().format(FORMAT).to_string()
+    format_clock(Local::now().naive_local())
+}
+
+fn format_clock(time: NaiveDateTime) -> String {
+    let weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+    let day = weekdays[time.weekday().num_days_from_monday() as usize];
+    format!("{day} {}", time.format("%d.%m.%Y | %H:%M"))
 }
 
 pub fn clock() -> impl Stream<Item = String> {
@@ -275,15 +280,26 @@ mod tests {
     }
 
     #[test]
-    fn clock_includes_leading_zeros_and_rolls_over() {
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).expect("valid date");
-        let time = date.and_hms_opt(9, 7, 59).expect("valid time");
-        assert_eq!(time.format(FORMAT).to_string(), "Sun, Dec 20  09:07");
+    fn clock_uses_german_weekdays_and_24_hour_time() {
+        let monday = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).expect("valid date");
+        let time = monday.and_hms_opt(0, 19, 0).expect("valid time");
+        assert_eq!(format_clock(time), "Mo 21.12.2026 | 00:19");
+        for (offset, day) in ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+            .iter()
+            .enumerate()
+        {
+            assert!(format_clock(time + chrono::TimeDelta::days(offset as i64)).starts_with(day));
+        }
+    }
+
+    #[test]
+    fn clock_rolls_over_at_midnight() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).expect("valid date");
+        let time = date.and_hms_opt(23, 59, 59).expect("valid time");
+        assert_eq!(format_clock(time), "Do 31.12.2026 | 23:59");
         assert_eq!(
-            (time + chrono::TimeDelta::seconds(1))
-                .format(FORMAT)
-                .to_string(),
-            "Sun, Dec 20  09:08"
+            format_clock(time + chrono::TimeDelta::seconds(1)),
+            "Fr 01.01.2027 | 00:00"
         );
     }
 }

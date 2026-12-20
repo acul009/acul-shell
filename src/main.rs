@@ -89,13 +89,13 @@ struct Shell {
     cancelled: HashSet<window::Id>,
     resolving: Option<window::Id>,
     launcher: Option<Launcher>,
+    apps: launcher::State,
 }
 
 struct Launcher {
     id: window::Id,
     output: bar::Output,
     opened: bool,
-    state: launcher::State,
 }
 
 fn overlay(id: window::Id, output: String, namespace: &str) -> Task<Message> {
@@ -133,9 +133,11 @@ enum Message {
     Hide,
     Toggle,
     Target(window::Id, Option<String>),
+    CatalogLoaded(launcher::Scan),
     Launcher(window::Id, launcher::Message),
     LauncherTimeout(window::Id),
     CloseLauncher(window::Id),
+    Unfocused(window::Id),
     Workspaces(Vec<niri_ipc::Workspace>),
     Focus(u64),
     FocusRequested,
@@ -166,6 +168,7 @@ impl Shell {
             cancelled: HashSet::new(),
             resolving: None,
             launcher: None,
+            apps: launcher::State::default(),
             bars: HashMap::new(),
             workspaces: Vec::new(),
             clock: bar::now(),
@@ -178,8 +181,8 @@ impl Shell {
             Subscription::run(workspaces::listen),
             Subscription::run(tray::listen),
             event::listen_with(|event, _, source| match event {
-                iced::Event::Window(window::Event::Unfocused)
-                | iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(source)),
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
                     ..
                 }) => Some(Message::CloseLauncher(source)),
@@ -309,12 +312,11 @@ impl Shell {
         let Some(output) = self.output(&name).cloned() else {
             return Task::none();
         };
-        let (state, scan) = launcher::State::new(id);
+        let scan = self.apps.open();
         self.launcher = Some(Launcher {
             id,
             output,
             opened: false,
-            state,
         });
         Task::batch([
             overlay(id, name, "acul-shell-launcher"),
@@ -346,12 +348,16 @@ impl Shell {
             Message::Show | Message::Toggle => return self.show_launcher(),
             Message::Hide => return self.hide_launcher(),
             Message::Target(id, name) => return self.open_launcher(id, name),
+            Message::CatalogLoaded(result) => self.apps.loaded(result),
             Message::Launcher(id, message) => {
-                if let Some(launcher) = self.launcher.as_mut().filter(|l| l.id == id) {
-                    return launcher.state.update(message);
+                if self.launcher.as_ref().is_some_and(|l| l.id == id) {
+                    return self.apps.update(id, message);
                 }
             }
-            Message::CloseLauncher(id) => {
+            Message::Unfocused(id) if self.menu.as_ref().is_some_and(|menu| menu.id == id) => {
+                return self.close_menu();
+            }
+            Message::Unfocused(id) | Message::CloseLauncher(id) => {
                 if self.launcher.as_ref().is_some_and(|l| l.id == id) {
                     return self.hide_launcher();
                 }
@@ -498,12 +504,12 @@ impl Shell {
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
-        if let Some(launcher) = self.launcher.as_ref().filter(|l| l.id == id) {
+        if self.launcher.as_ref().is_some_and(|l| l.id == id) {
             let backdrop = mouse_area(space().width(iced::Fill).height(iced::Fill))
                 .on_press(Message::CloseLauncher(id))
                 .on_right_press(Message::CloseLauncher(id))
                 .on_middle_press(Message::CloseLauncher(id));
-            let panel = container(opaque(launcher.state.view()))
+            let panel = container(opaque(self.apps.view(id)))
                 .padding([48, 16])
                 .center(iced::Fill);
             return stack![backdrop, panel].into();
@@ -656,6 +662,26 @@ mod tests {
             let _ = shell.update(Message::Closed(id));
         }
         assert!(shell.bars.is_empty());
+    }
+
+    #[test]
+    fn only_losing_focus_on_the_current_menu_closes_it() {
+        let mut shell = with_output();
+        let parent = *shell.bars.keys().next().expect("bar");
+        let id = window::Id::unique();
+        shell.menu = Some(menu::State::new(
+            id,
+            parent,
+            "app".into(),
+            "/Menu".into(),
+            None,
+        ));
+        let _ = shell.update(Message::Unfocused(parent));
+        let _ = shell.update(Message::Unfocused(window::Id::unique()));
+        assert!(shell.menu.is_some());
+        let _ = shell.update(Message::Unfocused(id));
+        assert!(shell.menu.is_none());
+        assert!(shell.bars.contains_key(&parent));
     }
 
     #[test]
