@@ -20,10 +20,10 @@ A visible nested niri 26.04 session showed one centered clock at 100%, 125% and 
 | 1 | Implemented | AllScreens daemon, transparent 40 px bars, input regions, clock |
 | 2 | Implemented | Local commands, singleton lifecycle, per-output workspaces |
 | 3 | Implemented | Shared tray, live context menus and keyboard navigation |
-| 4 | Pending | Baka app grid, show/hide/toggle launcher, focus and dismissal |
+| 4 | Implemented | Baka app grid, show/hide/toggle launcher, focus and dismissal |
 | 5 | Pending | Calculator, clipboard, regression matrix and release build |
 
-Start with MAP_PHASE_4.md. Integrate the Baka launcher and shortcut commands.
+Start with MAP_PHASE_5.md. Add the approved calculator and run the release checks.
 
 ## Decisions and known risks
 
@@ -32,6 +32,8 @@ The user approved fasteval 0.2.4 for phase 5. Copy ../baka-launcher/model/src/ca
 Phase 2 passed 10 tests, formatting, checks and Clippy. The sandbox blocks Unix sockets, so run socket tests outside it. A nested niri session showed four workspaces, highlighted the second on focus change and verified duplicate-instance rejection, quit and socket cleanup. The blocking niri reader notices cancellation on the next event or disconnect.
 
 Phase 3 passes 20 tests. A nested session verified a click switched to workspace 2, the isolated tray fixture changed Play to Pause live, Enter activated it, and reopening and clicking outside cleared the overlay. The bar kept keyboard interactivity disabled. system-tray may miss nested changes and silent bus disconnects.
+
+Phase 4 passes 49 tests. Nested niri verified repeated show created a single overlay, a typed search and Enter launched a temporary desktop entry, and hide and toggle left the bar alive. Example niri binding inside binds is `Mod+Space repeat=false { spawn "acul-shell" "toggle" "launcher"; }`. No user config changed.
 
 ## Verification and closeout
 

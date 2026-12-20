@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{env, io};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use iced::futures::{SinkExt, Stream};
 
 use crate::Message;
@@ -22,8 +22,19 @@ pub struct Cli {
 
 #[derive(Clone, Copy, Subcommand)]
 pub enum Command {
+    /// Open the launcher on the focused display.
+    Show { target: Target },
+    /// Dismiss the launcher.
+    Hide { target: Target },
+    /// Open or dismiss the launcher.
+    Toggle { target: Target },
     /// Stop the running shell.
     Quit,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Target {
+    Launcher,
 }
 
 fn path() -> io::Result<PathBuf> {
@@ -41,6 +52,15 @@ impl Command {
 
     fn send_to(self, path: &Path) -> io::Result<()> {
         let data = match self {
+            Self::Show {
+                target: Target::Launcher,
+            } => "show launcher",
+            Self::Hide {
+                target: Target::Launcher,
+            } => "hide launcher",
+            Self::Toggle {
+                target: Target::Launcher,
+            } => "toggle launcher",
             Self::Quit => "quit",
         };
         let socket = UnixDatagram::unbound()?;
@@ -164,6 +184,9 @@ pub fn listen(listener: &Listener) -> impl Stream<Item = Message> + use<> {
                 }
             };
             let message = match &buffer[..size] {
+                b"show launcher" => Message::Show,
+                b"hide launcher" => Message::Hide,
+                b"toggle launcher" => Message::Toggle,
                 b"quit" => Message::Quit,
                 _ => continue,
             };
@@ -209,6 +232,42 @@ mod tests {
             Some(Command::Quit)
         ));
         assert!(Cli::try_parse_from(["acul-shell", "invalid"]).is_err());
+    }
+
+    #[test]
+    fn launcher_commands_require_a_valid_target() {
+        for action in ["show", "hide", "toggle"] {
+            assert!(Cli::try_parse_from(["acul-shell", action]).is_err());
+            assert!(Cli::try_parse_from(["acul-shell", action, "invalid"]).is_err());
+        }
+    }
+
+    #[test]
+    fn launcher_commands_round_trip_through_the_socket() {
+        with_socket(|path| {
+            let (_guard, listener) = bind_at(path.clone()).unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut stream = std::pin::pin!(listen(&listener));
+                for action in ["show", "hide", "toggle"] {
+                    let cli = Cli::try_parse_from(["acul-shell", action, "launcher"]).unwrap();
+                    cli.command.unwrap().send_to(&path).unwrap();
+                    let message =
+                        tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                            .await
+                            .unwrap();
+                    assert!(matches!(
+                        (action, message),
+                        ("show", Some(Message::Show))
+                            | ("hide", Some(Message::Hide))
+                            | ("toggle", Some(Message::Toggle))
+                    ));
+                }
+            });
+        });
     }
 
     #[test]
