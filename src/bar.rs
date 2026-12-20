@@ -7,7 +7,7 @@ use iced::{Center, Element, Fill, Task, border, color, window};
 use iced_exwlshell::actions::RegionActionCB;
 use iced_wayland_subscriber::ExWlOutputInfo;
 
-use crate::Message;
+use crate::{Message, tray};
 
 pub const HEIGHT: u32 = 40;
 const INSET: i32 = 4;
@@ -34,6 +34,8 @@ pub struct State {
     width: Option<f32>,
     center: Option<f32>,
     left: Option<f32>,
+    right: Option<f32>,
+    offset: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -41,9 +43,17 @@ pub enum Measurement {
     Bar(f32),
     Center(f32),
     Left(f32),
+    Right(f32),
+    Offset(f32),
 }
 
 impl State {
+    pub fn icon_x(&self, index: usize) -> Option<i32> {
+        let start = self.width? - INSET as f32 - self.right? + 12.;
+        let x = start + 30. * index as f32 - self.offset + 4.;
+        Some(x.round().clamp(0., (self.width? - 20.).max(0.)) as i32)
+    }
+
     pub fn on(&self, id: u32) -> bool {
         self.output.as_ref().is_some_and(|o| o.id == id)
     }
@@ -53,6 +63,16 @@ impl State {
             Measurement::Bar(w) => (&mut self.width, w),
             Measurement::Center(w) => (&mut self.center, w),
             Measurement::Left(w) => (&mut self.left, w),
+            Measurement::Right(w) => {
+                if w == 0. {
+                    self.offset = 0.;
+                }
+                (&mut self.right, w)
+            }
+            Measurement::Offset(x) => {
+                self.offset = x;
+                return Task::none();
+            }
         };
         if slot.replace(width) == Some(width) {
             return Task::none();
@@ -62,6 +82,7 @@ impl State {
         };
         let (x, w) = centered(width, center);
         let left = self.left.unwrap_or_default().ceil() as i32;
+        let right = self.right.unwrap_or_default().ceil() as i32;
         Task::done(Message::SetInputRegion {
             id,
             callback: RegionActionCB::new(move |region| {
@@ -72,6 +93,16 @@ impl State {
                     && let Err(e) = region.add(INSET, INSET, left, HEIGHT as i32 - 2 * INSET)
                 {
                     eprintln!("Workspace input region: {e:?}");
+                }
+                if right > 0
+                    && let Err(e) = region.add(
+                        width as i32 - INSET - right,
+                        INSET,
+                        right,
+                        HEIGHT as i32 - 2 * INSET,
+                    )
+                {
+                    eprintln!("Tray input region: {e:?}");
                 }
             }),
         })
@@ -150,6 +181,7 @@ pub fn view<'a>(
     id: window::Id,
     clock: &'a str,
     workspaces: &'a [niri_ipc::Workspace],
+    items: &'a [tray::Item],
 ) -> Element<'a, Message> {
     // Keep a measurable sensor when the last workspace disappears, to clear its input region.
     let empty = workspaces.is_empty();
@@ -168,11 +200,30 @@ pub fn view<'a>(
     let center = sensor(pill(text(clock).size(15)))
         .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
         .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
+    let empty = items.is_empty();
+    let content = if empty {
+        space().width(1).height(1).into()
+    } else {
+        pill(
+            scrollable(tray::view(id, items))
+                .horizontal()
+                .on_scroll(move |viewport| {
+                    Message::Measured(id, Measurement::Offset(viewport.absolute_offset().x))
+                }),
+        )
+    };
+    let measure = move |size: iced::Size| {
+        Message::Measured(id, Measurement::Right(if empty { 0. } else { size.width }))
+    };
+    let right = sensor(content)
+        .key(empty)
+        .on_show(measure)
+        .on_resize(measure);
     sensor(
         row![
             container(left).width(Fill).clip(true),
             center,
-            space().width(Fill)
+            container(right).align_right(Fill).clip(true)
         ]
         .spacing(4)
         .padding(INSET as u16)
@@ -204,6 +255,23 @@ mod tests {
             assert_eq!(state.left, Some(width));
             assert_eq!(state.center, Some(200.));
         }
+    }
+
+    #[test]
+    fn tray_anchor_uses_local_coordinates_and_scroll_offset() {
+        let state = State {
+            width: Some(1280.),
+            right: Some(82.),
+            offset: 0.,
+            ..Default::default()
+        };
+        assert_eq!(state.icon_x(0), Some(1210));
+        assert_eq!(state.icon_x(1), Some(1240));
+        let scrolled = State {
+            offset: 30.,
+            ..state
+        };
+        assert_eq!(scrolled.icon_x(1), Some(1210));
     }
 
     #[test]

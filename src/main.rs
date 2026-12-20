@@ -2,16 +2,24 @@
 
 mod bar;
 mod ipc;
+mod tray;
 mod workspaces;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
+use iced::widget::{container, mouse_area, opaque, pin, responsive, space, stack};
 use iced::{Color, Element, Subscription, Task, Theme, theme, window};
+use iced::{event, keyboard};
 use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer, LayerSize};
+use iced_exwlshell::reexport::{NewLayerShellSettings, OutputOption};
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
 use iced_exwlshell::to_exwlshell_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent};
+use system_tray::client::{ActivateRequest, Client};
+use tray::menu;
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -40,12 +48,7 @@ fn run() -> Result<(), Error> {
     let (_guard, listener) = ipc::bind().map_err(Error::Bind)?;
     let (shell_broadcast, events) = shell::channel();
     iced_exwlshell::daemon(
-        move || Shell {
-            events: events.clone(),
-            bars: HashMap::new(),
-            workspaces: Vec::new(),
-            clock: bar::now(),
-        },
+        move || Shell::new(events.clone()),
         || String::from("acul-shell"),
         Shell::update,
         Shell::view,
@@ -78,6 +81,11 @@ struct Shell {
     bars: HashMap<window::Id, bar::State>,
     clock: String,
     workspaces: Vec<niri_ipc::Workspace>,
+    tray: Option<Arc<Client>>,
+    items: Vec<tray::Item>,
+    menu: Option<menu::State>,
+    pending_menu: Option<window::Id>,
+    cancelled: HashSet<window::Id>,
 }
 
 #[to_exwlshell_message]
@@ -94,16 +102,55 @@ enum Message {
     Updated(bar::Output),
     Removed(u32),
     Measured(window::Id, bar::Measurement),
+    Tray(Option<Arc<Client>>, Vec<tray::Item>),
+    Activate(ActivateRequest),
+    OpenMenu(window::Id, String),
+    MenuTimeout(window::Id),
+    Menu(window::Id, menu::Message),
+    CloseMenu(window::Id),
+    Done,
 }
 
 impl Shell {
+    fn new(events: shell::ShellReceiver) -> Self {
+        Self {
+            events,
+            tray: None,
+            items: Vec::new(),
+            menu: None,
+            pending_menu: None,
+            cancelled: HashSet::new(),
+            bars: HashMap::new(),
+            workspaces: Vec::new(),
+            clock: bar::now(),
+        }
+    }
+
     fn subscription(&self, listener: ipc::Listener) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run_with(listener, ipc::listen),
             Subscription::run(workspaces::listen),
+            Subscription::run(tray::listen),
+            self.menu.as_ref().map_or_else(Subscription::none, |menu| {
+                let id = menu.id;
+                event::listen_with(|event, _, source| match event {
+                    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: keyboard::Key::Named(key),
+                        ..
+                    }) => Some((source, key)),
+                    _ => None,
+                })
+                .with(id)
+                .filter_map(|(id, (source, key))| {
+                    (source == id).then_some(Message::Menu(id, menu::Message::Key(key)))
+                })
+            }),
             Subscription::run(bar::clock).map(Message::Clock),
             self.events.listen().filter_map(|event| match event {
-                ShellEvent::NewShell(info) => Some(Message::Opened(info.window)),
+                ShellEvent::NewShell(info) => match info.shell {
+                    shell::ShellType::LayerShell => Some(Message::Opened(info.window)),
+                    _ => None,
+                },
                 ShellEvent::Closed(id) => Some(Message::Closed(id)),
                 ShellEvent::WindowOutputChanged { window, output } => Some(Message::Associated(
                     window,
@@ -118,6 +165,64 @@ impl Shell {
         ])
     }
 
+    fn open_menu(&mut self, parent: window::Id, address: String) -> Task<Message> {
+        if self.menu.is_some() {
+            return self.close_menu();
+        }
+        let Some(client) = self.tray.clone() else {
+            return Task::none();
+        };
+        let Some(item) = self.items.iter().find(|item| item.address == address) else {
+            return Task::none();
+        };
+        let Some(path) = item.path.clone() else {
+            return Task::none();
+        };
+        let id = window::Id::unique();
+        let state = menu::State::new(id, parent, address, path, item.menu.clone());
+        let Some(output) = self
+            .bars
+            .get(&parent)
+            .and_then(|bar| bar.output.as_ref())
+            .and_then(|output| output.name.clone())
+        else {
+            return Task::none();
+        };
+        let settings = NewLayerShellSettings {
+            layer: Layer::Overlay,
+            size: LayerSize::FILL,
+            anchor: Anchor::all(),
+            exclusive_zone: Some(-1),
+            output_option: OutputOption::OutputName(output),
+            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+            namespace: Some("acul-shell-menu".into()),
+            ..Default::default()
+        };
+        let notify = state.start(client);
+        self.menu = Some(state);
+        self.pending_menu = Some(id);
+        let create = Task::done(Message::NewLayerShell { settings, id });
+        Task::batch([
+            create,
+            notify,
+            Task::perform(
+                async { tokio::time::sleep(Duration::from_secs(2)).await },
+                move |_| Message::MenuTimeout(id),
+            ),
+        ])
+    }
+
+    fn close_menu(&mut self) -> Task<Message> {
+        let Some(menu) = self.menu.take() else {
+            return Task::none();
+        };
+        if let Some(id) = self.pending_menu.take() {
+            // A cancelled creation may still report NewShell after close.
+            self.cancelled.insert(id);
+        }
+        window::close(menu.id)
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Quit => return iced::exit(),
@@ -125,17 +230,85 @@ impl Shell {
             Message::Focus(id) => {
                 return Task::perform(workspaces::focus(id), |_| Message::FocusRequested);
             }
-            Message::FocusRequested => {}
+            Message::FocusRequested | Message::Done => {}
+            Message::Tray(client, items) => {
+                self.tray = client;
+                self.items = items;
+                if let Some(menu) = self.menu.as_mut() {
+                    let Some(item) = self.items.iter().find(|item| {
+                        item.address == menu.address && item.path.as_ref() == Some(&menu.path)
+                    }) else {
+                        return self.close_menu();
+                    };
+                    menu.refresh(item.menu.clone());
+                }
+            }
+            Message::Activate(request) => {
+                if let Some(client) = self.tray.clone() {
+                    return tray::activate(client, request);
+                }
+            }
+            Message::OpenMenu(parent, address) => return self.open_menu(parent, address),
+            Message::MenuTimeout(id) => {
+                if self.pending_menu == Some(id) {
+                    return self.close_menu();
+                }
+            }
+            Message::Menu(id, message) => {
+                if let Some(menu) = self.menu.as_mut().filter(|menu| menu.id == id)
+                    && let Some(client) = self.tray.clone()
+                {
+                    return menu.update(message, client);
+                }
+            }
+            Message::CloseMenu(id) => {
+                if self.menu.as_ref().is_some_and(|menu| menu.id == id) {
+                    return self.close_menu();
+                }
+            }
             Message::Clock(clock) => self.clock = clock,
             Message::Opened(id) => {
-                self.bars.entry(id).or_default();
+                if self.cancelled.remove(&id) {
+                    return window::close(id);
+                }
+                if self.menu.as_ref().is_some_and(|menu| menu.id == id) {
+                    self.pending_menu = None;
+                } else {
+                    self.bars.entry(id).or_default();
+                }
             }
             Message::Closed(id) => {
+                self.cancelled.remove(&id);
                 self.bars.remove(&id);
+                if let Some(menu) = &self.menu {
+                    if menu.parent == id {
+                        return self.close_menu();
+                    }
+                    if menu.id == id {
+                        self.pending_menu = None;
+                        self.menu = None;
+                    }
+                }
             }
             Message::Associated(id, output) => {
+                if let Some(menu) = &self.menu
+                    && menu.id == id
+                {
+                    let parent = self
+                        .bars
+                        .get(&menu.parent)
+                        .and_then(|bar| bar.output.as_ref());
+                    if output.as_ref().map(|o| o.id) != parent.map(|o| o.id) {
+                        return self.close_menu();
+                    }
+                }
                 if let Some(state) = self.bars.get_mut(&id) {
+                    let changed =
+                        state.output.as_ref().map(|o| o.id) != output.as_ref().map(|o| o.id);
                     state.output = output;
+                    if changed && self.menu.as_ref().is_some_and(|menu| menu.parent == id) {
+                        return self.close_menu();
+                    }
                 }
             }
             Message::Updated(output) => {
@@ -144,8 +317,16 @@ impl Shell {
                 }
             }
             Message::Removed(id) => {
+                let close = self
+                    .menu
+                    .as_ref()
+                    .and_then(|menu| self.bars.get(&menu.parent))
+                    .is_some_and(|bar| bar.on(id));
                 for state in self.bars.values_mut().filter(|state| state.on(id)) {
                     state.output = None;
+                }
+                if close {
+                    return self.close_menu();
                 }
             }
             Message::Measured(id, measurement) => {
@@ -160,6 +341,32 @@ impl Shell {
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if let Some(menu) = self.menu.as_ref().filter(|menu| menu.id == id) {
+            let icon = self
+                .items
+                .iter()
+                .position(|item| item.address == menu.address)
+                .and_then(|index| self.bars.get(&menu.parent)?.icon_x(index));
+            return responsive(move |size| {
+                let width = size.width.min(280.);
+                let y = size.height.min(bar::HEIGHT as f32);
+                let height = (size.height - y).min(menu.height() as f32);
+                let right = icon.map_or(size.width, |x| x as f32 + 20.);
+                let x = (right - width).clamp(0., size.width - width);
+                let backdrop = mouse_area(space().width(iced::Fill).height(iced::Fill))
+                    .on_press(Message::CloseMenu(id))
+                    .on_right_press(Message::CloseMenu(id))
+                    .on_middle_press(Message::CloseMenu(id));
+                let panel = opaque(
+                    container(menu.view())
+                        .width(width)
+                        .height(height)
+                        .clip(true),
+                );
+                stack![backdrop, pin(panel).x(x).y(y)].into()
+            })
+            .into();
+        }
         let Some(bar) = self.bars.get(&id) else {
             return iced::widget::space().width(iced::Fill).into();
         };
@@ -171,6 +378,7 @@ impl Shell {
             id,
             &self.clock,
             workspaces::for_output(&self.workspaces, output),
+            &self.items,
         )
     }
 }
@@ -181,12 +389,7 @@ mod tests {
 
     #[test]
     fn replay_and_output_changes_leave_other_bars_intact() {
-        let mut shell = Shell {
-            events: shell::channel().1,
-            bars: HashMap::new(),
-            clock: String::new(),
-            workspaces: Vec::new(),
-        };
+        let mut shell = Shell::new(shell::channel().1);
         let a = window::Id::unique();
         let b = window::Id::unique();
         let first = bar::Output { id: 1, name: None };
@@ -222,5 +425,39 @@ mod tests {
             let _ = shell.update(Message::Closed(id));
         }
         assert!(shell.bars.is_empty());
+    }
+
+    #[test]
+    fn overlay_ignores_stale_events_and_closes_with_parent() {
+        let mut shell = Shell::new(shell::channel().1);
+        let parent = window::Id::unique();
+        let previous = window::Id::unique();
+        let current = window::Id::unique();
+        let _ = shell.update(Message::Opened(parent));
+        shell.menu = Some(menu::State::new(
+            current,
+            parent,
+            "app".into(),
+            "/Menu".into(),
+            None,
+        ));
+        shell.pending_menu = Some(current);
+        shell.cancelled.insert(previous);
+        for event in [
+            Message::Opened(previous),
+            Message::MenuTimeout(previous),
+            Message::CloseMenu(previous),
+            Message::Closed(previous),
+        ] {
+            let _ = shell.update(event);
+        }
+        assert_eq!(shell.pending_menu, Some(current));
+        let _ = shell.update(Message::Opened(current));
+        let _ = shell.update(Message::MenuTimeout(current));
+        assert!(shell.pending_menu.is_none());
+        assert_eq!(shell.menu.as_ref().map(|m| m.id), Some(current));
+        assert_eq!(shell.bars.len(), 1);
+        let _ = shell.update(Message::Closed(parent));
+        assert!(shell.menu.is_none());
     }
 }

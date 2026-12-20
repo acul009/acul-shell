@@ -1,0 +1,519 @@
+//! A single popup navigates the levels of one live DBusMenu.
+use std::sync::Arc;
+use std::time::Duration;
+
+use iced::keyboard::key::Named;
+use iced::widget::{button, column, container, operation, row, rule, scrollable, text};
+use iced::window::Id;
+use iced::{Center, Element, Fill, Task, border, color};
+use system_tray::client::{ActivateRequest, Client};
+use system_tray::menu::{MenuItem, MenuType, ToggleState, ToggleType, TrayMenu};
+
+const LIST: &str = "tray-menu";
+const ROW: f32 = 34.0;
+const SEPARATOR: f32 = 9.0;
+const PADDING: f32 = 8.0;
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+pub struct State {
+    pub id: Id,
+    pub parent: Id,
+    pub address: String,
+    pub path: String,
+    menu: Option<Arc<TrayMenu>>,
+    branch: Vec<i32>,
+    selected: Option<i32>,
+    generation: u64,
+    busy: bool,
+    status: Option<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Key(Named),
+    Choose(u64, i32),
+    Shown(u64, bool),
+    Activated(bool),
+}
+
+fn enabled(item: &MenuItem) -> bool {
+    item.visible && item.enabled && matches!(item.menu_type, MenuType::Standard)
+}
+
+fn row_style(selected: bool, status: button::Status) -> button::Style {
+    let (background, text_color) = match status {
+        button::Status::Disabled => (None, color!(0x9399b2)),
+        _ if selected => (Some(color!(0xb4befe).into()), color!(0x1e1e2e)),
+        button::Status::Hovered | button::Status::Pressed => {
+            (Some(color!(0x45475a).into()), color!(0xcdd6f4))
+        }
+        button::Status::Active => (None, color!(0xcdd6f4)),
+    };
+    button::Style {
+        background,
+        text_color,
+        border: border::rounded(7),
+        ..Default::default()
+    }
+}
+
+fn item_height(item: &MenuItem) -> f32 {
+    if matches!(item.menu_type, MenuType::Separator) {
+        SEPARATOR
+    } else {
+        ROW
+    }
+}
+
+fn branch(item: &MenuItem) -> bool {
+    item.children_display.as_deref() == Some("submenu") || !item.submenu.is_empty()
+}
+
+fn find(items: &[MenuItem], id: i32) -> Option<&MenuItem> {
+    items.iter().find(|item| item.id == id && enabled(item))
+}
+
+fn level<'a>(menu: Option<&'a TrayMenu>, path: &[i32]) -> (&'a [MenuItem], usize) {
+    let mut items = menu.map_or(&[][..], |tree| tree.submenus.as_slice());
+    for (depth, &id) in path.iter().enumerate() {
+        let Some(parent) = find(items, id).filter(|item| branch(item)) else {
+            return (items, depth);
+        };
+        items = &parent.submenu;
+    }
+    (items, path.len())
+}
+
+impl State {
+    pub fn new(
+        id: Id,
+        parent: Id,
+        address: String,
+        path: String,
+        menu: Option<Arc<TrayMenu>>,
+    ) -> Self {
+        let mut state = Self {
+            id,
+            parent,
+            address,
+            path,
+            menu: None,
+            branch: Vec::new(),
+            selected: None,
+            generation: 0,
+            busy: false,
+            status: None,
+        };
+        state.refresh(menu);
+        state
+    }
+
+    pub fn refresh(&mut self, menu: Option<Arc<TrayMenu>>) {
+        match (&self.menu, &menu) {
+            (Some(old), Some(new)) if Arc::ptr_eq(old, new) => return,
+            (None, None) => return,
+            (Some(old), Some(new)) if new.id.wrapping_sub(old.id) > i32::MAX as u32 => return,
+            _ => {}
+        }
+        self.menu = menu;
+        self.generation += 1;
+        self.status = None;
+        let (items, depth) = level(self.menu.as_deref(), &self.branch);
+        self.branch.truncate(depth);
+        self.selected = self
+            .selected
+            .and_then(|id| find(items, id))
+            .or_else(|| items.iter().find(|item| enabled(item)))
+            .map(|item| item.id);
+    }
+
+    fn items(&self) -> &[MenuItem] {
+        level(self.menu.as_deref(), &self.branch).0
+    }
+
+    pub fn start(&self, client: Arc<Client>) -> Task<crate::Message> {
+        let (id, generation) = (self.id, self.generation);
+        let address = self.address.clone();
+        let path = self.path.clone();
+        let parent = self.branch.last().copied().unwrap_or(0);
+        Task::perform(
+            async move {
+                matches!(
+                    tokio::time::timeout(
+                        TIMEOUT,
+                        client.about_to_show_menuitem(address, path, parent)
+                    )
+                    .await,
+                    Ok(Ok(_))
+                )
+            },
+            move |ok| crate::Message::Menu(id, Message::Shown(generation, ok)),
+        )
+    }
+
+    fn select(&mut self, down: bool) {
+        let mut choices = self
+            .items()
+            .iter()
+            .filter(|item| enabled(item))
+            .map(|item| item.id);
+        self.selected = if down {
+            choices
+                .clone()
+                .skip_while(|id| Some(*id) != self.selected)
+                .nth(1)
+                .or_else(|| choices.next())
+        } else {
+            choices
+                .clone()
+                .rev()
+                .skip_while(|id| Some(*id) != self.selected)
+                .nth(1)
+                .or_else(|| choices.next_back())
+        };
+    }
+
+    fn reveal(&self) -> Task<crate::Message> {
+        let y: f32 = self
+            .items()
+            .iter()
+            .filter(|item| item.visible)
+            .take_while(|item| Some(item.id) != self.selected)
+            .map(item_height)
+            .sum();
+        operation::scroll_to(
+            LIST,
+            scrollable::AbsoluteOffset {
+                x: 0.,
+                y: (y - 4. * ROW).max(0.),
+            },
+        )
+    }
+
+    fn choice(&self, generation: u64, id: i32) -> Option<&MenuItem> {
+        if self.busy || generation != self.generation {
+            return None;
+        }
+        let (items, depth) = level(self.menu.as_deref(), &self.branch);
+        if depth != self.branch.len() {
+            return None;
+        }
+        find(items, id)
+    }
+
+    fn shown(&mut self, generation: u64, ok: bool) {
+        if generation == self.generation && (!ok || self.menu.is_none()) {
+            self.status = Some("Menu unavailable");
+        }
+    }
+
+    pub fn update(&mut self, message: Message, client: Arc<Client>) -> Task<crate::Message> {
+        let target = match message {
+            Message::Key(Named::Escape) => return Task::done(crate::Message::CloseMenu(self.id)),
+            Message::Activated(ok) => {
+                self.busy = false;
+                if ok {
+                    return Task::done(crate::Message::CloseMenu(self.id));
+                }
+                self.status = Some("Action unavailable");
+                return Task::none();
+            }
+            Message::Shown(generation, ok) => {
+                self.shown(generation, ok);
+                return Task::none();
+            }
+            _ if self.busy => return Task::none(),
+            Message::Key(Named::ArrowLeft | Named::Backspace) => {
+                if let Some(id) = self.branch.pop() {
+                    self.generation += 1;
+                    self.selected = Some(id);
+                    self.status = None;
+                    return self.reveal();
+                }
+                return Task::none();
+            }
+            Message::Key(key @ (Named::ArrowDown | Named::ArrowUp)) => {
+                self.select(key == Named::ArrowDown);
+                return self.reveal();
+            }
+            Message::Key(Named::Enter | Named::Space) => self.selected,
+            Message::Key(Named::ArrowRight) => self
+                .selected
+                .filter(|&id| self.choice(self.generation, id).is_some_and(branch)),
+            Message::Choose(generation, id) => self.choice(generation, id).map(|item| item.id),
+            Message::Key(_) => None,
+        };
+        let Some(item) = target.and_then(|id| self.choice(self.generation, id)) else {
+            return Task::none();
+        };
+        let id = item.id;
+        if branch(item) {
+            self.selected = item
+                .submenu
+                .iter()
+                .find(|child| enabled(child))
+                .map(|child| child.id);
+            self.branch.push(id);
+            self.generation += 1;
+            self.status = None;
+            return Task::batch([self.start(client), self.reveal()]);
+        }
+        self.busy = true;
+        self.status = None;
+        let popup = self.id;
+        let request = ActivateRequest::MenuItem {
+            address: self.address.clone(),
+            menu_path: self.path.clone(),
+            submenu_id: id,
+        };
+        Task::perform(
+            async move {
+                matches!(
+                    tokio::time::timeout(TIMEOUT, client.activate(request)).await,
+                    Ok(Ok(()))
+                )
+            },
+            move |ok| crate::Message::Menu(popup, Message::Activated(ok)),
+        )
+    }
+
+    pub fn height(&self) -> u32 {
+        let rows: f32 = self
+            .items()
+            .iter()
+            .filter(|item| item.visible)
+            .map(item_height)
+            .sum();
+        let mut height = rows + 2. * PADDING;
+        if !self.branch.is_empty() {
+            height += ROW;
+        }
+        if self.status.is_some() || rows == 0. {
+            height += ROW;
+        }
+        height.min(360.) as u32
+    }
+
+    pub fn view(&self) -> Element<'_, crate::Message> {
+        let mut panel = column![];
+        if !self.branch.is_empty() {
+            panel = panel.push(
+                button("‹  Back")
+                    .width(Fill)
+                    .height(ROW)
+                    .style(|_, status| row_style(false, status))
+                    .on_press(crate::Message::Menu(
+                        self.id,
+                        Message::Key(Named::ArrowLeft),
+                    )),
+            );
+        }
+        if let Some(status) = self.status {
+            panel = panel.push(text(status).size(14).height(ROW).align_y(Center));
+        }
+        let mut rows = column![];
+        if self.status.is_none() && !self.items().iter().any(|item| item.visible) {
+            rows = rows.push(
+                text(if self.menu.is_none() {
+                    "Loading…"
+                } else {
+                    "No actions"
+                })
+                .size(14)
+                .height(ROW)
+                .align_y(Center),
+            );
+        }
+        for item in self.items().iter().filter(|item| item.visible) {
+            if matches!(item.menu_type, MenuType::Separator) {
+                rows = rows.push(rule::horizontal(SEPARATOR));
+                continue;
+            }
+            let mark = match (&item.toggle_type, &item.toggle_state) {
+                (ToggleType::CannotBeToggled, _) => "",
+                (_, ToggleState::Indeterminate) => "−",
+                (ToggleType::Checkmark, ToggleState::On) => "✓",
+                (ToggleType::Checkmark, ToggleState::Off) => "□",
+                (ToggleType::Radio, ToggleState::On) => "●",
+                (ToggleType::Radio, ToggleState::Off) => "○",
+            };
+            let content = row![
+                text(mark).width(20).size(14),
+                text(item.label.as_deref().unwrap_or_default())
+                    .size(14)
+                    .width(Fill)
+                    .wrapping(text::Wrapping::None),
+                text(if branch(item) { "›" } else { "" }),
+            ]
+            .align_y(Center);
+            let selected = self.selected == Some(item.id);
+            let mut action = button(content)
+                .style(move |_, status| row_style(selected, status))
+                .width(Fill)
+                .height(ROW)
+                .padding([6, 8])
+                .clip(true);
+            if enabled(item) && !self.busy {
+                action = action.on_press(crate::Message::Menu(
+                    self.id,
+                    Message::Choose(self.generation, item.id),
+                ));
+            }
+            rows = rows.push(action);
+        }
+        container(panel.push(scrollable(rows).id(LIST).height(Fill)))
+            .padding(PADDING)
+            .width(Fill)
+            .height(Fill)
+            .style(|_| {
+                container::background(iced::color!(0x1e1e2e)).border(iced::border::rounded(10))
+            })
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, Id, MenuItem, MenuType, State, TrayMenu};
+
+    fn item(id: i32) -> MenuItem {
+        MenuItem {
+            id,
+            enabled: true,
+            visible: true,
+            ..Default::default()
+        }
+    }
+
+    fn tree(id: u32, submenus: Vec<MenuItem>) -> Arc<TrayMenu> {
+        Arc::new(TrayMenu { id, submenus })
+    }
+
+    fn state(menu: Arc<TrayMenu>) -> State {
+        State::new(
+            Id::unique(),
+            Id::unique(),
+            "app".into(),
+            "/menu".into(),
+            Some(menu),
+        )
+    }
+
+    #[test]
+    fn height_tracks_visible_rows_headers_and_scroll_limit() {
+        let mut popup = state(tree(
+            1,
+            vec![MenuItem {
+                submenu: vec![
+                    item(2),
+                    MenuItem {
+                        visible: false,
+                        ..item(3)
+                    },
+                    MenuItem {
+                        menu_type: MenuType::Separator,
+                        ..item(4)
+                    },
+                ],
+                ..item(1)
+            }],
+        ));
+        assert_eq!(popup.height(), 50);
+        popup.branch.push(1);
+        assert_eq!(popup.height(), 93);
+        popup.status = Some("Action unavailable");
+        assert_eq!(popup.height(), 127);
+        popup.refresh(Some(tree(2, (1..20).map(item).collect())));
+        assert_eq!(popup.height(), 360);
+        popup.refresh(None);
+        assert_eq!(popup.height(), 50);
+    }
+
+    #[test]
+    fn navigation_wraps_and_skips_non_actions() {
+        let mut popup = state(tree(
+            1,
+            vec![
+                MenuItem {
+                    visible: false,
+                    ..item(1)
+                },
+                item(2),
+                MenuItem {
+                    menu_type: MenuType::Separator,
+                    ..item(3)
+                },
+                MenuItem {
+                    enabled: false,
+                    ..item(4)
+                },
+                item(5),
+            ],
+        ));
+        assert_eq!(popup.selected, Some(2));
+        popup.select(true);
+        assert_eq!(popup.selected, Some(5));
+        popup.select(true);
+        assert_eq!(popup.selected, Some(2));
+        popup.select(false);
+        assert_eq!(popup.selected, Some(5));
+    }
+
+    #[test]
+    fn property_refresh_keeps_selection_but_invalidates_old_click_and_reply() {
+        let menu = tree(5, vec![item(1), item(2)]);
+        let mut popup = state(menu.clone());
+        popup.select(true);
+        let initial = popup.generation;
+        popup.refresh(Some(menu));
+        assert_eq!(popup.generation, initial);
+        popup.refresh(Some(tree(
+            5,
+            vec![MenuItem {
+                label: Some("Pause".into()),
+                ..item(2)
+            }],
+        )));
+        popup.shown(initial, false);
+        assert_eq!(popup.status, None);
+        assert_eq!(popup.selected, Some(2));
+        assert!(popup.choice(initial, 2).is_none());
+        assert_eq!(
+            popup
+                .choice(popup.generation, 2)
+                .and_then(|i| i.label.as_deref()),
+            Some("Pause")
+        );
+        popup.refresh(Some(tree(4, vec![item(9)])));
+        assert_eq!(popup.selected, Some(2));
+    }
+
+    #[test]
+    fn disabled_ancestor_invalidates_submenu_and_clears_path() {
+        let mut popup = state(tree(
+            1,
+            vec![MenuItem {
+                submenu: vec![item(7)],
+                ..item(1)
+            }],
+        ));
+        popup.branch.push(1);
+        assert!(popup.choice(popup.generation, 7).is_some());
+        popup.refresh(Some(tree(
+            2,
+            vec![
+                MenuItem {
+                    enabled: false,
+                    submenu: vec![item(7)],
+                    ..item(1)
+                },
+                item(3),
+            ],
+        )));
+        assert!(popup.branch.is_empty());
+        assert_eq!(popup.selected, Some(3));
+        assert!(popup.choice(popup.generation, 7).is_none());
+        popup.refresh(None);
+        assert!(popup.selected.is_none());
+    }
+}

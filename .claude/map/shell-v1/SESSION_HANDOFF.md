@@ -4,7 +4,7 @@ The target is a single Rust executable running an Iced daemon on niri. Every con
 
 ## Baseline and tracking
 
-Local master branch, no remote or issue board. Preserve untracked files. Phase 1 links src/main.rs and src/bar.rs. The other Rust modules remain drafts. Formatting, debug build, all-target check, three tests and Clippy passed with warnings about later-phase dependencies and the output name. No release build yet.
+Local master branch, no remote or issue board. Preserve untracked files. The initial phase 1 build linked src/main.rs and src/bar.rs. Formatting, debug build, all-target check, three tests and Clippy passed with warnings about later-phase dependencies and the output name. Later verification notes follow below.
 
 A visible nested niri 26.04 session showed one centered clock at 100%, 125% and 200%. Wayland traces confirmed a 40 logical pixel exclusive zone, no keyboard interactivity and a clock-only input rectangle. Use hotkey-overlay { skip-at-startup; } in the temporary config to avoid covering the clock. The nested backend provided one output. Multiple outputs, physical hotplug and pointer pass-through still need live verification. Use visible nested niri for future checks per user preference.
 
@@ -19,17 +19,19 @@ A visible nested niri 26.04 session showed one centered clock at 100%, 125% and 
 |---|---|---|
 | 1 | Implemented | AllScreens daemon, transparent 40 px bars, input regions, clock |
 | 2 | Implemented | Local commands, singleton lifecycle, per-output workspaces |
-| 3 | Pending | Shared tray, live context menus and keyboard navigation |
+| 3 | Implemented | Shared tray, live context menus and keyboard navigation |
 | 4 | Pending | Baka app grid, show/hide/toggle launcher, focus and dismissal |
 | 5 | Pending | Calculator, clipboard, regression matrix and release build |
 
-Start with MAP_PHASE_3.md. Connect the tray and live menus while retaining one subscription per daemon.
+Start with MAP_PHASE_4.md. Integrate the Baka launcher and shortcut commands.
 
 ## Decisions and known risks
 
-The user approved fasteval 0.2.4 for phase 5. Copy ../baka-launcher/model/src/calculator.rs and its tests then. Preserve the MIT notice. No custom pins. Iced 0.14 cannot confirm clipboard writes. Test by pasting. Use system-tray without direct zbus. The comment in src/tray.rs documents possible stale nested menus or missing siblings. Test changes with real apps before considering a workaround. Keep the Wayland popup creation synchronous with the triggering press. Guard late launcher replies and avoid duplicate bars.
+The user approved fasteval 0.2.4 for phase 5. Copy ../baka-launcher/model/src/calculator.rs and its tests then. Preserve the MIT notice. No custom pins. Iced 0.14 cannot confirm clipboard writes. Test by pasting. Use system-tray without direct zbus. The comment in src/tray.rs documents possible stale nested menus or missing siblings. Test changes with real apps before considering a workaround. Use a transparent overlay for menus, as native popup grabs failed on niri 26.04. Guard late launcher replies and avoid duplicate bars.
 
 Phase 2 passed 10 tests, formatting, checks and Clippy. The sandbox blocks Unix sockets, so run socket tests outside it. A nested niri session showed four workspaces, highlighted the second on focus change and verified duplicate-instance rejection, quit and socket cleanup. The blocking niri reader notices cancellation on the next event or disconnect.
+
+Phase 3 passes 20 tests. A nested session verified a click switched to workspace 2, the isolated tray fixture changed Play to Pause live, Enter activated it, and reopening and clicking outside cleared the overlay. The bar kept keyboard interactivity disabled. system-tray may miss nested changes and silent bus disconnects.
 
 ## Verification and closeout
 
