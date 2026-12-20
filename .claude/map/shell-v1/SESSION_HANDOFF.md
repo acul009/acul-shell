@@ -18,16 +18,18 @@ A visible nested niri 26.04 session showed one centered clock at 100%, 125% and 
 | Phase | Status | Deliverable |
 |---|---|---|
 | 1 | Implemented | AllScreens daemon, transparent 40 px bars, input regions, clock |
-| 2 | Pending | Local commands, singleton lifecycle, per-output workspaces |
+| 2 | Implemented | Local commands, singleton lifecycle, per-output workspaces |
 | 3 | Pending | Shared tray, live context menus and keyboard navigation |
 | 4 | Pending | Baka app grid, show/hide/toggle launcher, focus and dismissal |
 | 5 | Pending | Calculator, clipboard, regression matrix and release build |
 
-Start with MAP_PHASE_2.md. Wire the control socket and workspace stream into the existing daemon. Keep the clock centered and extend the input region to include the left group. Leave the tray and launcher drafts disconnected until their phases.
+Start with MAP_PHASE_3.md. Connect the tray and live menus while retaining one subscription per daemon.
 
 ## Decisions and known risks
 
 The user approved fasteval 0.2.4 for phase 5. Copy ../baka-launcher/model/src/calculator.rs and its tests then. Preserve the MIT notice. No custom pins. Iced 0.14 cannot confirm clipboard writes. Test by pasting. Use system-tray without direct zbus. The comment in src/tray.rs documents possible stale nested menus or missing siblings. Test changes with real apps before considering a workaround. Keep the Wayland popup creation synchronous with the triggering press. Guard late launcher replies and avoid duplicate bars.
+
+Phase 2 passed 10 tests, formatting, checks and Clippy. The sandbox blocks Unix sockets, so run socket tests outside it. A nested niri session showed four workspaces, highlighted the second on focus change and verified duplicate-instance rejection, quit and socket cleanup. The blocking niri reader notices cancellation on the next event or disconnect.
 
 ## Verification and closeout
 

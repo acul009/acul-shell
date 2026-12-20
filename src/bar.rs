@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use chrono::Local;
 use iced::futures::{SinkExt, Stream};
-use iced::widget::{container, row, sensor, space, text};
+use iced::widget::{button, container, row, scrollable, sensor, space, text};
 use iced::{Center, Element, Fill, Task, border, color, window};
 use iced_exwlshell::actions::RegionActionCB;
 use iced_wayland_subscriber::ExWlOutputInfo;
@@ -33,12 +33,14 @@ pub struct State {
     pub output: Option<Output>,
     width: Option<f32>,
     center: Option<f32>,
+    left: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum Measurement {
     Bar(f32),
     Center(f32),
+    Left(f32),
 }
 
 impl State {
@@ -50,6 +52,7 @@ impl State {
         let (slot, width) = match measurement {
             Measurement::Bar(w) => (&mut self.width, w),
             Measurement::Center(w) => (&mut self.center, w),
+            Measurement::Left(w) => (&mut self.left, w),
         };
         if slot.replace(width) == Some(width) {
             return Task::none();
@@ -58,11 +61,17 @@ impl State {
             return Task::none();
         };
         let (x, w) = centered(width, center);
+        let left = self.left.unwrap_or_default().ceil() as i32;
         Task::done(Message::SetInputRegion {
             id,
             callback: RegionActionCB::new(move |region| {
                 if let Err(e) = region.add(x, INSET, w, HEIGHT as i32 - 2 * INSET) {
                     eprintln!("Bar input region: {e:?}");
+                }
+                if left > 0
+                    && let Err(e) = region.add(INSET, INSET, left, HEIGHT as i32 - 2 * INSET)
+                {
+                    eprintln!("Workspace input region: {e:?}");
                 }
             }),
         })
@@ -98,23 +107,76 @@ pub fn clock() -> impl Stream<Item = String> {
     )
 }
 
-pub fn view(id: window::Id, clock: &str, ready: bool) -> Element<'_, Message> {
-    // Wait for the shell event before mounting sensors so their initial measurements are retained.
-    if !ready {
-        return space().width(Fill).into();
-    }
-    let pill = container(text(clock).size(15))
+fn pill<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
         .height(HEIGHT as f32 - 2. * INSET as f32)
         .align_y(Center)
         .padding([0, 12])
-        .style(|_| container::background(color!(0x1e1e2e, 0.9)).border(border::rounded(10)));
-    let center = sensor(pill)
+        .style(|_| container::background(color!(0x1e1e2e, 0.9)).border(border::rounded(10)))
+        .into()
+}
+
+fn workspace_buttons(workspaces: &[niri_ipc::Workspace]) -> Element<'_, Message> {
+    let buttons = row(workspaces.iter().map(|workspace| {
+        let active = workspace.is_active;
+        button(
+            text(workspace.idx.to_string())
+                .size(14)
+                .center()
+                .width(Fill),
+        )
+        .padding([4, 3])
+        .width(if workspace.idx >= 100 { 36 } else { 28 })
+        .style(move |theme, status| {
+            if active {
+                button::Style {
+                    background: Some(color!(0xb4befe).into()),
+                    text_color: color!(0x1e1e2e),
+                    border: border::rounded(7),
+                    ..Default::default()
+                }
+            } else {
+                button::subtle(theme, status)
+            }
+        })
+        .on_press(Message::Focus(workspace.id))
+        .into()
+    }))
+    .spacing(3);
+    pill(scrollable(buttons).horizontal())
+}
+
+pub fn view<'a>(
+    id: window::Id,
+    clock: &'a str,
+    workspaces: &'a [niri_ipc::Workspace],
+) -> Element<'a, Message> {
+    // Keep a measurable sensor when the last workspace disappears, to clear its input region.
+    let empty = workspaces.is_empty();
+    let content = if empty {
+        space().width(1).height(1).into()
+    } else {
+        workspace_buttons(workspaces)
+    };
+    let measure = move |size: iced::Size| {
+        Message::Measured(id, Measurement::Left(if empty { 0. } else { size.width }))
+    };
+    let left = sensor(content)
+        .key(empty)
+        .on_show(measure)
+        .on_resize(measure);
+    let center = sensor(pill(text(clock).size(15)))
         .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
         .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
     sensor(
-        row![space().width(Fill), center, space().width(Fill)]
-            .padding(INSET as u16)
-            .width(Fill),
+        row![
+            container(left).width(Fill).clip(true),
+            center,
+            space().width(Fill)
+        ]
+        .spacing(4)
+        .padding(INSET as u16)
+        .width(Fill),
     )
     .on_show(move |s| Message::Measured(id, Measurement::Bar(s.width)))
     .on_resize(move |s| Message::Measured(id, Measurement::Bar(s.width)))
@@ -129,6 +191,19 @@ mod tests {
     fn logical_bounds_round_outward_around_the_center() {
         assert_eq!(centered(1920., 200.), (860, 200));
         assert_eq!(centered(1025., 180.5), (422, 181));
+    }
+
+    #[test]
+    fn workspace_region_tracks_size_changes_without_moving_clock() {
+        let id = window::Id::unique();
+        let mut state = State::default();
+        let _ = state.measure(id, Measurement::Bar(1920.));
+        let _ = state.measure(id, Measurement::Center(200.));
+        for width in [86., 155., 155., 0.] {
+            let _ = state.measure(id, Measurement::Left(width));
+            assert_eq!(state.left, Some(width));
+            assert_eq!(state.center, Some(200.));
+        }
     }
 
     #[test]
