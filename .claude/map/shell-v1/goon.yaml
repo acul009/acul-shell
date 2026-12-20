@@ -1,0 +1,37 @@
+project: acul-shell
+description: Rust and Iced desktop shell for niri
+repo: null
+milestone: none
+default_branch: master
+handoff:
+  dir: .claude/map/shell-v1
+  prefix: SESSION_HANDOFF
+workspace:
+  - name: acul-shell
+    path: "."
+    role: "binary — bars and launcher"
+checklist:
+  quick:
+    - cargo check --locked --all-targets
+    - cargo test --locked
+  verify:
+    - cargo fmt --check
+    - cargo check --locked --all-targets
+    - cargo test --locked
+    - cargo build --locked --release
+  lint:
+    - cargo clippy --locked --all-targets
+key_files:
+  - AGENTS.md
+  - .claude/map/shell-v1/MAP_PLAN.md
+  - .claude/map/shell-v1/SESSION_HANDOFF.md
+  - Cargo.toml
+  - src/main.rs
+  - src/ipc.rs
+  - src/tray.rs
+  - src/launcher.rs
+  - src/launcher/search.rs
+workflow:
+  - Use the first pending phase and verify its entry conditions.
+  - Report connected test counts and untested compositor cases.
+  - Keep live niri configuration unchanged.

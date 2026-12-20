@@ -1,0 +1,36 @@
+# acul-shell · v1 planning handoff
+
+The target is a single Rust executable running an Iced daemon on niri. Every connected display has a transparent top bar with local workspaces on the left, a shared local clock in the center and only tray icons on the right. One focused launcher reuses Baka's application search and calculator.
+
+## Baseline and tracking
+
+Local master branch, no remote or issue board. Preserve untracked files. Phase 1 links src/main.rs and src/bar.rs. The other Rust modules remain drafts. Formatting, debug build, all-target check, three tests and Clippy passed with warnings about later-phase dependencies and the output name. No release build yet.
+
+A visible nested niri 26.04 session showed one centered clock at 100%, 125% and 200%. Wayland traces confirmed a 40 logical pixel exclusive zone, no keyboard interactivity and a clock-only input rectangle. Use hotkey-overlay { skip-at-startup; } in the temporary config to avoid covering the clock. The nested backend provided one output. Multiple outputs, physical hotplug and pointer pass-through still need live verification. Use visible nested niri for future checks per user preference.
+
+## Reading order and next step
+
+1. Read AGENTS.md and check the installed guides and skills. Consult ~/.codex/guides/RUST_STYLE.md and ~/.codex/skills/iced/SKILL.md.
+2. Read MAP_PLAN.md here for the user decisions, review log and dispatch instructions. Use the first pending MAP_PHASE_N.md.
+3. Read Cargo.toml and src/main.rs, then the installed iced_exwlshell 0.21.4 README for daemon setup. The sibling exwlshelleventloop examples use 0.20.
+4. Inspect src/ipc.rs, src/tray.rs, src/launcher.rs and src/launcher/ before linking. Their APIs and tests need verification.
+
+| Phase | Status | Deliverable |
+|---|---|---|
+| 1 | Implemented | AllScreens daemon, transparent 40 px bars, input regions, clock |
+| 2 | Pending | Local commands, singleton lifecycle, per-output workspaces |
+| 3 | Pending | Shared tray, live context menus and keyboard navigation |
+| 4 | Pending | Baka app grid, show/hide/toggle launcher, focus and dismissal |
+| 5 | Pending | Calculator, clipboard, regression matrix and release build |
+
+Start with MAP_PHASE_2.md. Wire the control socket and workspace stream into the existing daemon. Keep the clock centered and extend the input region to include the left group. Leave the tray and launcher drafts disconnected until their phases.
+
+## Decisions and known risks
+
+The user approved fasteval 0.2.4 for phase 5. Copy ../baka-launcher/model/src/calculator.rs and its tests then. Preserve the MIT notice. No custom pins. Iced 0.14 cannot confirm clipboard writes. Test by pasting. Use system-tray without direct zbus. The comment in src/tray.rs documents possible stale nested menus or missing siblings. Test changes with real apps before considering a workaround. Keep the Wayland popup creation synchronous with the triggering press. Guard late launcher replies and avoid duplicate bars.
+
+## Verification and closeout
+
+Run cargo fmt --check, cargo check --locked --all-targets, cargo test --locked and cargo clippy --locked --all-targets from the root. Build with cargo build --locked and run target/debug/acul-shell in an isolated niri session with its own session bus. After phase 4 invoke target/debug/acul-shell toggle launcher from that session. Run cargo build --locked --release for final verification. Record test counts and manual observations. Update this handoff with the next pending step. Keep work local unless explicitly asked to publish.
+
+Use safe Rust 2024, simple state and typed errors. No new unapproved crates, required sidecars, README or AGENTS.md changes.
