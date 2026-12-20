@@ -1,4 +1,5 @@
 //! Application grid adapted from Baka Launcher (see launcher/LICENSE).
+mod calculator;
 mod catalog;
 mod entry;
 mod launch;
@@ -17,6 +18,7 @@ const GRID: &str = "launcher-results";
 pub struct State {
     id: window::Id,
     query: String,
+    calculation: Option<String>,
     entries: Vec<entry::Entry>,
     icons: Vec<Icon>,
     visible: Vec<usize>,
@@ -34,6 +36,7 @@ enum Icon {
 pub enum Message {
     Query(String),
     Submit,
+    Copy(String),
     Launch(usize),
     Loaded(Result<Arc<Vec<catalog::App>>, String>),
     Launched(Result<(), String>),
@@ -48,6 +51,7 @@ impl State {
         let state = Self {
             id,
             query: String::new(),
+            calculation: None,
             entries: Vec::new(),
             icons: Vec::new(),
             visible: Vec::new(),
@@ -72,7 +76,8 @@ impl State {
         match message {
             Message::Query(query) => {
                 self.query = query;
-                self.visible = search::order(&self.entries, &self.query);
+                self.calculation = calculator::evaluate(&self.query);
+                self.filter();
                 if !self.entries.is_empty() {
                     self.error = None;
                 }
@@ -86,10 +91,23 @@ impl State {
                 }
                 Task::none()
             }
-            Message::Submit => match self.visible.first() {
-                Some(&index) => self.launch(index),
-                None => Task::none(),
-            },
+            Message::Submit => {
+                if let Some(result) = &self.calculation {
+                    return iced::clipboard::write(result.clone())
+                        .chain(Task::done(crate::Message::CloseLauncher(self.id)));
+                }
+                match self.visible.first() {
+                    Some(&index) => self.launch(index),
+                    None => Task::none(),
+                }
+            }
+            Message::Copy(result) => {
+                if self.calculation.as_ref() == Some(&result) {
+                    iced::clipboard::write(result).chain(focus())
+                } else {
+                    Task::none()
+                }
+            }
             Message::Launch(index) => self.launch(index),
             Message::Launched(Ok(())) => Task::done(crate::Message::CloseLauncher(self.id)),
             Message::Launched(Err(error)) => {
@@ -116,7 +134,15 @@ impl State {
                 (app.entry, icon)
             })
             .unzip();
-        self.visible = search::order(&self.entries, &self.query);
+        self.filter();
+    }
+
+    fn filter(&mut self) {
+        if self.calculation.is_some() {
+            self.visible.clear();
+        } else {
+            self.visible = search::order(&self.entries, &self.query);
+        }
     }
 
     fn launch(&mut self, index: usize) -> Task<crate::Message> {
@@ -181,14 +207,34 @@ impl State {
     }
 
     pub fn view(&self) -> Element<'_, crate::Message> {
-        let search = text_input("Search applications", &self.query)
+        let search = text_input("Search applications or calculate", &self.query)
             .id(SEARCH)
             .padding(14)
             .size(17)
             .on_input(Message::Query)
             .on_submit(Message::Submit);
         let mut body = column![search].spacing(16);
-        if let Some(error) = &self.error {
+        if let Some(result) = &self.calculation {
+            body = body.push(
+                button(
+                    column![
+                        text(result)
+                            .size(32)
+                            .wrapping(text::Wrapping::WordOrGlyph)
+                            .color(color!(0xb4befe)),
+                        text("Click to copy · Enter to copy and close")
+                            .size(14)
+                            .color(color!(0xcdd6f4)),
+                    ]
+                    .spacing(8)
+                    .width(Fill),
+                )
+                .padding(18)
+                .width(Fill)
+                .style(button::subtle)
+                .on_press(Message::Copy(result.clone())),
+            );
+        } else if let Some(error) = &self.error {
             body = body.push(text(error).size(14).color(color!(0xf38ba8)));
         } else if self.loading {
             body = body.push(text("Loading applications…"));
@@ -244,6 +290,42 @@ mod tests {
             app("Alpha"),
         ]))));
         state
+    }
+
+    #[test]
+    fn calculation_wins_over_matching_apps_even_when_scan_finishes_later() {
+        let (mut state, _) = State::new(window::Id::unique());
+        let _ = state.update(Message::Query("42".into()));
+        let _ = state.update(Message::Loaded(Ok(Arc::new(vec![app("42")]))));
+        assert_eq!(state.calculation.as_deref(), Some("42"));
+        assert!(state.visible.is_empty());
+        assert_eq!(state.update(Message::Launch(0)).units(), 0);
+        assert!(!state.launching);
+        let _ = state.view();
+    }
+
+    #[test]
+    fn copy_click_and_enter_request_clipboard_and_follow_up_without_launching() {
+        let mut state = loaded();
+        let _ = state.update(Message::Query("2 + 3 * 4".into()));
+        assert_eq!(state.calculation.as_deref(), Some("14"));
+        assert_eq!(state.update(Message::Copy("14".into())).units(), 2);
+        assert_eq!(state.update(Message::Submit).units(), 2);
+        assert_eq!(state.query, "2 + 3 * 4");
+        assert!(!state.launching);
+    }
+
+    #[test]
+    fn invalid_expression_restores_search_and_rejects_stale_copy() {
+        let mut state = loaded();
+        let _ = state.update(Message::Query("1k + 25".into()));
+        assert_eq!(state.calculation.as_deref(), Some("1025"));
+        let _ = state.update(Message::Query("2 +".into()));
+        assert!(state.calculation.is_none());
+        assert_eq!(state.update(Message::Submit).units(), 0);
+        let _ = state.update(Message::Query("alpha".into()));
+        assert_eq!(state.visible, [1]);
+        assert_eq!(state.update(Message::Copy("1025".into())).units(), 0);
     }
 
     #[test]

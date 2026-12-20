@@ -21,13 +21,13 @@ A visible nested niri 26.04 session showed one centered clock at 100%, 125% and 
 | 2 | Implemented | Local commands, singleton lifecycle, per-output workspaces |
 | 3 | Implemented | Shared tray, live context menus and keyboard navigation |
 | 4 | Implemented | Baka app grid, show/hide/toggle launcher, focus and dismissal |
-| 5 | Pending | Calculator, clipboard, regression matrix and release build |
+| 5 | Implemented | Calculator, clipboard, regression matrix and release build |
 
-Start with MAP_PHASE_5.md. Add the approved calculator and run the release checks.
+All five phases are implemented in separate local commits. Next verification is on real displays under niri, especially mixed scaling, reconnects and focused-output routing. Keep all workflow tracking local.
 
 ## Decisions and known risks
 
-The user approved fasteval 0.2.4 for phase 5. Copy ../baka-launcher/model/src/calculator.rs and its tests then. Preserve the MIT notice. No custom pins. Iced 0.14 cannot confirm clipboard writes. Test by pasting. Use system-tray without direct zbus. The comment in src/tray.rs documents possible stale nested menus or missing siblings. Test changes with real apps before considering a workaround. Use a transparent overlay for menus, as native popup grabs failed on niri 26.04. Guard late launcher replies and avoid duplicate bars.
+Phase 5 uses the approved fasteval 0.2.4 and the original Baka calculator and tests. Preserve the MIT notice. No custom pins. Iced 0.14 cannot confirm clipboard writes. Test by pasting. Use system-tray without direct zbus. The comment in src/tray.rs documents possible stale nested menus or missing siblings. Test changes with real apps before considering a workaround. Use a transparent overlay for menus, as native popup grabs failed on niri 26.04. Guard late launcher replies and avoid duplicate bars.
 
 Phase 2 passed 10 tests, formatting, checks and Clippy. The sandbox blocks Unix sockets, so run socket tests outside it. A nested niri session showed four workspaces, highlighted the second on focus change and verified duplicate-instance rejection, quit and socket cleanup. The blocking niri reader notices cancellation on the next event or disconnect.
 
@@ -35,8 +35,10 @@ Phase 3 passes 20 tests. A nested session verified a click switched to workspace
 
 Phase 4 passes 49 tests. Nested niri verified repeated show created a single overlay, a typed search and Enter launched a temporary desktop entry, and hide and toggle left the bar alive. Example niri binding inside binds is `Mod+Space repeat=false { spawn "acul-shell" "toggle" "launcher"; }`. No user config changed.
 
+Phase 5 passed 54 tests, formatting, all-target Cargo checks, strict Clippy and debug and release builds. The release executable ran from a separate working directory under nested niri. A temporary application and tray fixture verified search and launch, workspace click, tray menu activation, Escape, backdrop dismissal, quit and restart. Both result click and Enter copied 14 for 2 + 3 * 4, confirmed by wl-paste. Physical multi-display hotplug and third-party menu quirks remain unverified.
+
 ## Verification and closeout
 
-Run cargo fmt --check, cargo check --locked --all-targets, cargo test --locked and cargo clippy --locked --all-targets from the root. Build with cargo build --locked and run target/debug/acul-shell in an isolated niri session with its own session bus. After phase 4 invoke target/debug/acul-shell toggle launcher from that session. Run cargo build --locked --release for final verification. Record test counts and manual observations. Update this handoff with the next pending step. Keep work local unless explicitly asked to publish.
+Run cargo fmt --check, cargo check --locked --all-targets, cargo test --locked and cargo clippy --locked --all-targets from the root. Build with cargo build --locked and run target/debug/acul-shell in an isolated niri session with its own session bus. Invoke target/debug/acul-shell toggle launcher from that session. Run cargo build --locked --release for final verification. Record test counts and manual observations. Update this handoff with the next pending step. Keep work local unless explicitly asked to publish.
 
 Use safe Rust 2024, simple state and typed errors. No new unapproved crates, required sidecars, README or AGENTS.md changes.
