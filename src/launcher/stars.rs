@@ -6,6 +6,7 @@ use iced::widget::canvas::{self, Cache, Frame, Geometry, Path};
 use iced::{Color, Element, Event, Fill, Point, Rectangle, Renderer, Theme, mouse, window};
 
 use super::Message;
+use crate::config::Stars;
 
 const INTERVAL: Duration = Duration::from_millis(60);
 
@@ -21,11 +22,17 @@ const STARS: [(f32, f32); 8] = [
     (0.116, 0.90),
 ];
 
-pub(super) fn view() -> Element<'static, Message> {
-    iced::widget::canvas(Stars).width(Fill).height(Fill).into()
+pub(super) fn view(settings: Stars) -> Element<'static, Message> {
+    if !settings.enabled {
+        return iced::widget::space().width(Fill).height(Fill).into();
+    }
+    iced::widget::canvas(Starfield(settings))
+        .width(Fill)
+        .height(Fill)
+        .into()
 }
 
-struct Stars;
+struct Starfield(Stars);
 
 #[derive(Default)]
 struct State {
@@ -36,7 +43,7 @@ struct State {
     highlights: Cache,
 }
 
-impl canvas::Program<Message> for Stars {
+impl canvas::Program<Message> for Starfield {
     type State = State;
 
     fn update(
@@ -94,11 +101,11 @@ impl canvas::Program<Message> for Stars {
             }
         });
         let highlights = state.highlights.draw(renderer, bounds.size(), |frame| {
-            let time = state.elapsed.as_secs_f32();
+            let time = state.elapsed.as_secs_f32() * self.0.sparkle_frequency;
             for (index, (x, y)) in STARS.into_iter().enumerate() {
                 let position = Point::new(frame.width() * x, frame.height() * y);
                 let angle = time * (1.5 + 0.13 * index as f32) + 2.4 * index as f32;
-                let pulse = (0.5 + 0.5 * angle.cos()).powi(2);
+                let pulse = (0.5 + 0.5 * angle.cos()).powf(2.0 * self.0.speed);
                 sparkle(frame, position, tint, pulse);
             }
         });

@@ -16,6 +16,7 @@ const LIMIT: u64 = 64 * 1024;
 pub struct Settings {
     pub sync_niri: bool,
     pub sync_alacritty: bool,
+    pub stars: Stars,
     location: Option<Location>,
     background: Option<Background>,
 }
@@ -33,6 +34,24 @@ impl Settings {
     /// The shell owns the background only when this is present.
     pub fn background(&self) -> Option<&Background> {
         self.background.as_ref()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Stars {
+    pub enabled: bool,
+    pub speed: f32,
+    pub sparkle_frequency: f32,
+}
+
+impl Default for Stars {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            speed: 1.0,
+            sparkle_frequency: 1.0,
+        }
     }
 }
 
@@ -95,6 +114,8 @@ struct Document {
     sync_niri: bool,
     #[serde(default)]
     sync_alacritty: bool,
+    #[serde(default)]
+    stars: Stars,
     location: Option<Coordinates>,
     #[serde(default)]
     background: Options,
@@ -137,6 +158,8 @@ enum Error {
     Location,
     #[error("interval_seconds must be between 1 and 86400")]
     Interval,
+    #[error("star speed and sparkle_frequency must be between 0.25 and 4")]
+    Stars,
     #[error("an enabled background requires a readable absolute directory")]
     Directory,
 }
@@ -145,6 +168,11 @@ impl TryFrom<Document> for Settings {
     type Error = Error;
 
     fn try_from(doc: Document) -> Result<Self, Error> {
+        if !(0.25..=4.0).contains(&doc.stars.speed)
+            || !(0.25..=4.0).contains(&doc.stars.sparkle_frequency)
+        {
+            return Err(Error::Stars);
+        }
         let location = if let Some(coords) = doc.location {
             if !(-90.0..=90.0).contains(&coords.latitude)
                 || !(-180.0..=180.0).contains(&coords.longitude)
@@ -178,6 +206,7 @@ impl TryFrom<Document> for Settings {
         Ok(Self {
             sync_niri: doc.sync_niri,
             sync_alacritty: doc.sync_alacritty,
+            stars: doc.stars,
             location,
             background,
         })
@@ -365,8 +394,31 @@ mod tests {
     }
 
     #[test]
+    fn star_edits_reload_with_defaults_for_omitted_fields() {
+        with_file(|file| {
+            let mut watch = Watch::default();
+            fs::write(file, "[stars]\nenabled = false").unwrap();
+            assert!(watch.poll(file).unwrap().is_none());
+            let disabled = watch.poll(file).unwrap().unwrap().stars;
+            assert!(!disabled.enabled);
+            assert_eq!(disabled.speed, 1.0);
+            fs::write(file, "[stars]\nspeed = 0.25\nsparkle_frequency = 4.0").unwrap();
+            assert!(watch.poll(file).unwrap().is_none());
+            let stars = watch.poll(file).unwrap().unwrap().stars;
+            assert!(stars.enabled);
+            assert_eq!(stars.speed, 0.25);
+            assert_eq!(stars.sparkle_frequency, 4.0);
+        });
+    }
+
+    #[test]
     fn invalid_fields_are_rejected_without_disclosing_values() {
         for input in [
+            "[stars]\nspeed = nan",
+            "[stars]\nspeed = 0.1",
+            "[stars]\nsparkle_frequency = 4.1",
+            "[stars]\nsparkle_frequency = inf",
+            "[stars]\nunknown = 1",
             "unknown = 1",
             "[location]\nlatitude = 52.52",
             "[location]\nlatitude = 52.52\nlongitude = nan",

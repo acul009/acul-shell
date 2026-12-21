@@ -787,7 +787,7 @@ impl Shell {
                 .style(|_| container::background(iced::color!(0x0b0c0b, 0.46)));
             let panel = container(opaque(
                 self.apps
-                    .view()
+                    .view(self.settings.stars)
                     .map(move |message| Message::Launcher(id, message)),
             ))
             .padding([48, 16])

@@ -274,7 +274,7 @@ impl State {
     }
 
     /// Show the calculation or application carousel for the current query.
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, stars: crate::config::Stars) -> Element<'_, Message> {
         let search = text_input("Search applications or calculate", &self.query)
             .id(SEARCH)
             .style(|theme, status| {
@@ -330,7 +330,7 @@ impl State {
         }
         container(
             stack![
-                stars::view(),
+                stars::view(stars),
                 container(body).padding(22).width(Fill).height(Fill)
             ]
             .clip(true),
@@ -406,7 +406,7 @@ mod tests {
         let _ = state.update(Message::Next);
         assert_eq!(state.selected_tile(), Some(0));
         assert!(state.animating());
-        let _ = state.view();
+        let _ = state.view(Default::default());
         assert_eq!(state.update(Message::Submit).units(), 1);
         assert_eq!(state.update(Message::Submit).units(), 0);
     }
@@ -497,7 +497,7 @@ mod tests {
         assert!(state.visible.is_empty());
         assert_eq!(state.update(Message::Launch(0)).units(), 0);
         assert!(!state.launching);
-        let _ = state.view();
+        let _ = state.view(Default::default());
     }
 
     #[test]
@@ -532,7 +532,7 @@ mod tests {
         state.loaded(Ok(Arc::new(vec![app("Zulu"), app(&"Alpha".repeat(60))])));
         assert_eq!(state.visible, [1]);
         assert!(!state.loading);
-        let _ = state.view();
+        let _ = state.view(Default::default());
     }
 
     #[test]
