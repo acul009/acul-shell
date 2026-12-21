@@ -277,6 +277,7 @@ impl State {
             Measurement::Left,
         );
         const LABEL_WIDTH: f32 = 110.;
+        const LABEL_PADDING: f32 = 11.;
         let center = sensor(
             menu_button(
                 id,
@@ -287,7 +288,7 @@ impl State {
                         .size(14)
                         .color(palette::MUTED)
                         .width(LABEL_WIDTH)
-                        .align_x(iced::Left),
+                        .align_x(Center),
                     svg(moon).width(ICON_SIZE as f32).height(ICON_SIZE as f32),
                     text(&clock.time)
                         .size(18)
@@ -298,10 +299,10 @@ impl State {
                         .width(LABEL_WIDTH)
                         .align_x(Center)
                 ]
-                .spacing(10)
+                .spacing(LABEL_PADDING)
                 .align_y(Center),
             )
-            .padding([PADDING as u16, 12]),
+            .padding([PADDING as f32, LABEL_PADDING]),
         )
         .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
         .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
