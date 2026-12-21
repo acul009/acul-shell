@@ -24,6 +24,7 @@ sparkle_frequency = 1.0 # 0.25 to 4.0, higher makes flashes more frequent
 # To let acul-shell manage the wallpaper, enable this and set an absolute directory.
 enabled = false
 interval_seconds = 300 # 1 to 86400
+crossfade_ms = 650 # Set to 0 for instant switches. Changes apply to the next transition.
 # directory = "/home/acul/Bilder/Wallpapers"
 
 # Optional sunrise and sunset. Uncomment all three lines and replace the example

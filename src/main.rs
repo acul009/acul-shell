@@ -245,11 +245,14 @@ impl Shell {
             .as_ref()
             .filter(|_| self.apps.animating())
             .map(|l| l.id);
-        let frames = moving_bars.chain(launcher).map(|id| {
-            iced::time::every(Duration::from_millis(16))
-                .with(id)
-                .map(|(id, now)| Message::Frame(id, now))
-        });
+        let frames = moving_bars
+            .chain(launcher)
+            .chain(self.background.animating())
+            .map(|id| {
+                iced::time::every(Duration::from_millis(16))
+                    .with(id)
+                    .map(|(id, now)| Message::Frame(id, now))
+            });
         Subscription::batch([
             Subscription::batch(frames),
             Subscription::run(config::listen).map(Message::Settings),
@@ -650,6 +653,8 @@ impl Shell {
                     .is_some_and(|launcher| launcher.id == id)
                 {
                     self.apps.tick(now);
+                } else {
+                    self.background.tick(id, now);
                 }
             }
             Message::Opened(id) => {

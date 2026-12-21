@@ -95,7 +95,7 @@ impl Entry {
             .then(|| picture::decode(path))
             .flatten()
             .filter(|_| matches());
-        let Some(pixels) = pixels else {
+        let Some(mut pixels) = pixels else {
             self.status = Status::Failed(Instant::now() + super::RETRY);
             return None;
         };
@@ -104,11 +104,35 @@ impl Entry {
             Status::New | Status::Failed(_) => palette::extract::analyze(&pixels),
         };
         self.status = Status::Ready(summary);
+        flatten(&mut pixels);
         Some((
             Handle::from_rgba(pixels.width(), pixels.height(), pixels.into_raw()),
             summary,
         ))
     }
+}
+
+// Sample the original colors first. Both transition layers must then be opaque.
+fn flatten(pixels: &mut [u8]) {
+    let matte = palette::PANEL.into_rgba8();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        if alpha != 255 {
+            for (byte, base) in pixel[..3].iter_mut().zip(matte) {
+                *byte = ((u16::from(*byte) * alpha + u16::from(base) * (255 - alpha) + 127) / 255)
+                    as u8;
+            }
+            pixel[3] = 255;
+        }
+    }
+}
+
+#[test]
+fn transparent_pixels_use_the_panel_as_a_matte() {
+    let mut bytes = [0, 255, 0, 0, 0, 1, 2, 255, 255, 255, 255, 128];
+    flatten(&mut bytes);
+    assert_eq!(&bytes[..4], &palette::PANEL.into_rgba8());
+    assert_eq!(&bytes[4..], &[0, 1, 2, 255, 142, 142, 140, 255]);
 }
 
 #[derive(Default)]

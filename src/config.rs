@@ -85,6 +85,7 @@ impl Location {
 pub struct Background {
     directory: PathBuf,
     interval: Duration,
+    crossfade: Duration,
 }
 
 impl Background {
@@ -93,6 +94,7 @@ impl Background {
         Self {
             directory: env::temp_dir(),
             interval: Duration::from_secs(300),
+            crossfade: Duration::from_millis(650),
         }
     }
 
@@ -104,6 +106,10 @@ impl Background {
     /// Time between wallpaper changes.
     pub fn interval(&self) -> Duration {
         self.interval
+    }
+
+    pub fn crossfade(&self) -> Duration {
+        self.crossfade
     }
 }
 
@@ -134,6 +140,7 @@ struct Options {
     enabled: bool,
     directory: Option<PathBuf>,
     interval_seconds: u64,
+    crossfade_ms: u64,
 }
 
 impl Default for Options {
@@ -142,6 +149,7 @@ impl Default for Options {
             enabled: false,
             directory: None,
             interval_seconds: 300,
+            crossfade_ms: 650,
         }
     }
 }
@@ -199,6 +207,7 @@ impl TryFrom<Document> for Settings {
             Some(Background {
                 directory,
                 interval: Duration::from_secs(options.interval_seconds),
+                crossfade: Duration::from_millis(options.crossfade_ms),
             })
         } else {
             None
@@ -427,6 +436,8 @@ mod tests {
             "[location]\nlatitude = 52.52\nlongitude = 181.0",
             "[location]\nlatitude = 52.52\nlongitude = 12.0\ncity = 'Berlin'",
             "[background]\ninterval_seconds = 0",
+            "[background]\ncrossfade_ms = -1",
+            "[background]\ncrossfade_ms = 0.5",
             "[background]\ninterval_seconds = 86401",
             "[background]\nenabled = true\ndirectory = '~/pictures'",
             "[background]\nenabled = true",
@@ -488,6 +499,18 @@ mod tests {
             let background = loaded.background().unwrap();
             assert_eq!(background.directory(), folder);
             assert_eq!(background.interval(), Duration::from_secs(300));
+            assert_eq!(background.crossfade(), Duration::from_millis(650));
+            for ms in [0, 1300] {
+                let config = parse(&format!(
+                    "[background]\nenabled = true\ndirectory = '{}'\ncrossfade_ms = {ms}",
+                    folder.display()
+                ))
+                .unwrap();
+                assert_eq!(
+                    config.background().unwrap().crossfade(),
+                    Duration::from_millis(ms)
+                );
+            }
         });
     }
 

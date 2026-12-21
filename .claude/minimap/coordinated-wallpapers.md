@@ -8,7 +8,7 @@
 - [x] Phase 1 — Cache wallpaper summaries
 - [x] Phase 2 — Choose compatible sets
 - [x] Phase 3 — Publish images per display
-- [ ] Phase 4 — Crossfade coordinated sets
+- [x] Phase 4 — Crossfade coordinated sets
 - [ ] Phase 5 — Verify rotation and recovery
 
 ## Goal

@@ -183,20 +183,63 @@ impl State {
         &self.rotation.presentation
     }
 
+    pub fn animating(&self) -> impl Iterator<Item = window::Id> + '_ {
+        self.rotation.fades.keys().copied()
+    }
+
+    pub fn tick(&mut self, id: window::Id, now: Instant) {
+        if let Some(fade) = self.rotation.fades.get_mut(&id)
+            && fade.advance(now)
+        {
+            self.rotation.fades.remove(&id);
+            if self.rotation.fades.is_empty() {
+                self.rotation.schedule(now);
+            }
+        }
+    }
+
     pub fn view(&self, id: window::Id) -> Element<'_, crate::Message> {
-        let content: Element<'_, crate::Message> = match self.rotation.current.get(&id) {
-            None => space().into(),
-            Some((_, allocation)) => image(allocation.handle().clone())
+        let cover = |allocation: &image::Allocation| {
+            image(allocation.handle().clone())
                 .width(Fill)
                 .height(Fill)
                 .content_fit(FIT)
-                .into(),
+        };
+        let content: Element<'_, crate::Message> = match self.rotation.current.get(&id) {
+            None => space().into(),
+            Some((_, allocation)) => match self.rotation.fades.get(&id) {
+                Some(fade) => {
+                    iced::widget::stack![cover(&fade.old), cover(allocation).opacity(fade.opacity)]
+                        .into()
+                }
+                None => cover(allocation).into(),
+            },
         };
         container(content)
             .center(Fill)
             .clip(true)
             .style(|_| container::background(palette::PANEL))
             .into()
+    }
+}
+
+struct Fade<T> {
+    old: T,
+    start: Instant,
+    duration: Duration,
+    opacity: f32,
+}
+
+impl<T> Fade<T> {
+    fn advance(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed >= self.duration {
+            self.opacity = 1.;
+            return true;
+        }
+        let t = elapsed.as_secs_f32() / self.duration.as_secs_f32();
+        self.opacity = self.opacity.max(t * t * (3. - 2. * t));
+        false
     }
 }
 
@@ -220,6 +263,7 @@ struct Rotation {
     source: Option<config::Background>,
     outputs: Vec<window::Id>,
     current: HashMap<window::Id, (files::Wallpaper, image::Allocation)>,
+    fades: HashMap<window::Id, Fade<image::Allocation>>,
     presentation: palette::Presentation,
     anchor: Option<files::Wallpaper>,
     failed: Option<files::Wallpaper>,
@@ -245,6 +289,7 @@ impl Rotation {
         self.invalidate();
         self.outputs = outputs;
         self.current.retain(|id, _| self.outputs.contains(id));
+        self.fades.retain(|id, _| self.outputs.contains(id));
         if !self
             .current
             .values()
@@ -259,10 +304,14 @@ impl Rotation {
     }
 
     fn poll(&mut self, source: Option<&config::Background>, now: Instant) -> Task<Message> {
-        if self.source.as_ref() != source {
-            if self.source.as_ref().map(config::Background::directory)
-                != source.map(config::Background::directory)
-            {
+        let directory_changed = self.source.as_ref().map(config::Background::directory)
+            != source.map(config::Background::directory);
+        if directory_changed
+            || self.source.as_ref().map(config::Background::interval)
+                != source.map(config::Background::interval)
+        {
+            self.fades.clear();
+            if directory_changed {
                 self.catalog = Arc::default();
                 self.failed = None;
                 self.anchor = None;
@@ -274,10 +323,15 @@ impl Rotation {
                 self.current.clear();
                 self.presentation = palette::Presentation::default();
             }
+        } else if self.source.as_ref() != source {
+            self.source = source.cloned();
         }
         let Some(source) = source else {
             return Task::none();
         };
+        if !self.fades.is_empty() {
+            return Task::none();
+        }
         if let Some(started) = self.pending {
             // A renderer can disappear before answering the allocation request.
             if now.duration_since(started) >= Duration::from_secs(30) {
@@ -410,6 +464,11 @@ impl Rotation {
 
     fn publish(&mut self, now: Instant) {
         let stage = self.stage.take().unwrap();
+        let duration = self
+            .source
+            .as_ref()
+            .map_or(Duration::ZERO, config::Background::crossfade);
+        let mut previous = std::mem::take(&mut self.current);
         self.current = self
             .outputs
             .iter()
@@ -417,6 +476,20 @@ impl Rotation {
             .zip(stage.plan.choices)
             .map(|(id, file)| {
                 let allocation = stage.allocations[&file].clone();
+                if !duration.is_zero()
+                    && let Some((old_file, old)) = previous.remove(&id)
+                    && old_file != file
+                {
+                    self.fades.insert(
+                        id,
+                        Fade {
+                            old,
+                            start: now,
+                            duration,
+                            opacity: 0.,
+                        },
+                    );
+                }
                 (id, (file, allocation))
             })
             .collect();
@@ -426,6 +499,16 @@ impl Rotation {
         }
         self.repair = false;
         self.pending = None;
+        self.next = None;
+        if self.fades.is_empty() {
+            self.schedule(now);
+        }
+    }
+
+    fn schedule(&mut self, now: Instant) {
+        if self.repair {
+            return;
+        }
         self.next = self.source.as_ref().map(|source| now + source.interval());
     }
 
@@ -496,6 +579,28 @@ fn allocate(request: Request, handle: image::Handle) -> Task<Message> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fades_finish_independently_on_the_same_timeline() {
+        let start = Instant::now();
+        let fade = || super::Fade {
+            old: (),
+            start,
+            duration: Duration::from_secs(2),
+            opacity: 0.,
+        };
+        let mut fast = fade();
+        let mut slow = fade();
+        assert!(!fast.advance(start));
+        assert_eq!(fast.opacity, 0.);
+        assert!(!slow.advance(start + Duration::from_secs(1)));
+        assert_eq!(slow.opacity, 0.5);
+        assert!(fast.advance(start + Duration::from_secs(2)));
+        assert_eq!(fast.opacity, 1.);
+        assert!(!slow.advance(start));
+        assert_eq!(slow.opacity, 0.5);
+        assert!(slow.advance(start + Duration::from_secs(3)));
+    }
+
     #[test]
     fn wallpaper_scales_to_cover_each_output_without_distortion() {
         use iced::Size;
