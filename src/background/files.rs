@@ -26,13 +26,33 @@ pub(super) enum Error {
 }
 
 #[derive(Debug, Clone)]
-pub struct Decoded {
-    pub path: PathBuf,
-    pub handle: Handle,
+pub struct Plan {
+    pub choices: Vec<Wallpaper>,
+    pub anchor: Wallpaper,
     pub scheme: palette::Scheme,
+    pub handle: Option<Handle>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Wallpaper {
+    pub path: PathBuf,
+    revision: Revision,
+}
+
+impl Wallpaper {
+    #[cfg(test)]
+    pub(super) fn fixture(path: &str) -> Self {
+        Self {
+            path: path.into(),
+            revision: Revision::read(Path::new(path)).unwrap(),
+        }
+    }
+    pub(super) fn unchanged(&self) -> bool {
+        Revision::read(&self.path) == Some(self.revision)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Revision {
     id: (u64, u64),
     size: u64,
@@ -129,61 +149,117 @@ impl Catalog {
     }
 
     /// Yield the decoder after one file so rotation takes priority.
-    pub(super) fn warm_one(&mut self) -> bool {
+    pub(super) fn warm_one(&mut self, anchor: Option<&Wallpaper>) -> (bool, bool) {
         if let Some((path, entry)) = self
             .entries
             .iter_mut()
             .find(|(_, entry)| matches!(entry.status, Status::New))
         {
-            entry.decode(path);
-            true
+            let compatible = entry.decode(path).is_some_and(|(_, new)| {
+                let Some(entry) = anchor.and_then(|file| self.entries.get(&file.path)) else {
+                    return false;
+                };
+                matches!(entry.status, Status::Ready(old) if selection::compatible(old, new))
+            });
+            (true, compatible)
         } else {
-            false
+            (false, false)
         }
     }
 
-    pub(super) fn next(
+    pub(super) fn decode(&mut self, file: &Wallpaper) -> Option<Handle> {
+        let entry = self.entries.get_mut(&file.path)?;
+        if entry.revision != file.revision {
+            return None;
+        }
+        entry.decode(&file.path).map(|(handle, _)| handle)
+    }
+
+    pub(super) fn plan(
         &mut self,
         directory: &Path,
-        after: Option<&Path>,
-    ) -> Result<Decoded, Error> {
+        current: &[Option<Wallpaper>],
+        preserve: Option<&Wallpaper>,
+        failed: Option<&Wallpaper>,
+    ) -> Result<Plan, Error> {
         self.scan(directory)?;
+        if let Some(file) = failed
+            && let Some(entry) = self.entries.get_mut(&file.path)
+            && entry.revision == file.revision
+        {
+            entry.status = Status::Failed(Instant::now() + super::RETRY);
+        }
+        let valid = |file: &&Wallpaper| {
+            self.entries
+                .get(&file.path)
+                .is_some_and(|entry| entry.revision == file.revision)
+        };
+        let previous: Vec<_> = current
+            .iter()
+            .map(|old| old.as_ref().filter(valid).map(|file| file.path.as_path()))
+            .collect();
+        let anchor = preserve.filter(valid).map(|file| file.path.as_path());
         let random = RandomState::new();
-        self.choose(after, |path| random.hash_one(path))
+        self.choose(&previous, anchor, |path| random.hash_one(path))
     }
 
     fn choose(
         &mut self,
-        previous: Option<&Path>,
+        previous: &[Option<&Path>],
+        preserve: Option<&Path>,
         rank: impl Fn(&Path) -> u64,
-    ) -> Result<Decoded, Error> {
+    ) -> Result<Plan, Error> {
         let mut order: Vec<_> = self
             .entries
-            .iter_mut()
+            .iter()
             .filter(|(_, entry)| entry.available())
+            .map(|(path, entry)| (path.clone(), matches!(entry.status, Status::Failed(_))))
             .collect();
-        order.sort_by_cached_key(|(path, entry)| {
+        order.sort_by_cached_key(|(path, failed)| {
             (
-                matches!(entry.status, Status::Failed(_)),
-                previous == Some(path.as_path()),
+                preserve != Some(path.as_path()),
+                *failed,
+                previous.contains(&Some(path.as_path())),
                 rank(path),
             )
         });
-        for (path, entry) in order.into_iter().take(ATTEMPTS) {
-            if let Some((handle, summary)) = entry.decode(path) {
-                let (paths, scheme) =
-                    selection::assign((path, summary), std::iter::empty(), &[previous], rank);
-                return Ok(Decoded {
-                    path: paths[0].to_owned(),
-                    handle,
-                    scheme,
+        for (path, _) in order.into_iter().take(ATTEMPTS) {
+            let entry = self.entries.get_mut(&path).unwrap();
+            let (handle, summary) = match entry.status {
+                Status::Ready(summary) => (None, summary),
+                _ => match entry.decode(&path) {
+                    Some((handle, summary)) => (Some(handle), summary),
+                    None => continue,
+                },
+            };
+            let candidates = self
+                .entries
+                .iter()
+                .filter_map(|(path, entry)| match entry.status {
+                    Status::Ready(summary) => Some((path.as_path(), summary)),
+                    _ => None,
                 });
-            }
+            let (paths, scheme) = selection::assign(
+                (&path, summary),
+                candidates,
+                previous,
+                preserve == Some(&path),
+                rank,
+            );
+            let wallpaper = |path: &Path| Wallpaper {
+                path: path.to_owned(),
+                revision: self.entries[path].revision,
+            };
+            return Ok(Plan {
+                choices: paths.into_iter().map(wallpaper).collect(),
+                anchor: wallpaper(&path),
+                scheme,
+                handle,
+            });
         }
         Err(Error::Skipped)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -210,6 +286,40 @@ mod tests {
     }
 
     #[test]
+    fn new_companions_fill_duplicates_without_replacing_the_anchor() {
+        with_folder(|dir| {
+            let image = RgbImage::from_pixel(1, 1, Rgb([100, 160, 100]));
+            for name in ["a.png", "b.png", "c.png"] {
+                image.save(dir.join(name)).unwrap();
+            }
+            let mut catalog = Catalog::default();
+            let first = catalog.plan(dir, &[None, None], None, None).unwrap();
+            let a = first.anchor;
+            assert_eq!(first.choices, [a.clone(), a.clone()]);
+            assert!(first.handle.is_some());
+            assert_eq!(catalog.warm_one(Some(&a)), (true, true));
+            let current = [Some(a.clone()), Some(a.clone())];
+            let two = catalog.plan(dir, &current, Some(&a), None).unwrap();
+            assert!(two.handle.is_none());
+            assert_eq!(two.choices[0], a);
+            let b = &two.choices[1];
+            assert_ne!(b, &a);
+            assert_eq!(catalog.warm_one(Some(&a)), (true, true));
+            let current = [None, Some(b.clone()), Some(a.clone())];
+            let three = catalog.plan(dir, &current, Some(&a), None).unwrap();
+            assert_eq!(&three.choices[1], b);
+            assert_eq!(three.choices[2], a);
+            assert_ne!(&three.choices[0], b);
+            assert_ne!(three.choices[0], a);
+            let retry = catalog.plan(dir, &current, Some(&a), Some(b)).unwrap();
+            assert!(!retry.choices.contains(b));
+            fs::remove_file(&b.path).unwrap();
+            assert!(!b.unchanged());
+            assert!(catalog.decode(b).is_none());
+        });
+    }
+
+    #[test]
     fn warms_each_revision_once_and_drops_deleted_files() {
         with_folder(|dir| {
             let mut catalog = Catalog::default();
@@ -219,23 +329,23 @@ mod tests {
             image.save(&first).unwrap();
             image.save(&second).unwrap();
             fs::hard_link(&first, dir.join("link.png")).unwrap();
-            catalog.next(dir, None).unwrap();
+            catalog.plan(dir, &[None], None, None).unwrap();
             assert_eq!(catalog.entries.len(), 2);
-            assert!(catalog.warm_one());
-            assert!(!catalog.warm_one());
+            assert!(catalog.warm_one(None).0);
+            assert!(!catalog.warm_one(None).0);
             catalog.scan(dir).unwrap();
-            assert!(!catalog.warm_one());
+            assert!(!catalog.warm_one(None).0);
 
             let replacement = dir.join("new.png");
             image.save(&replacement).unwrap();
             fs::rename(replacement, &second).unwrap();
             catalog.scan(dir).unwrap();
-            assert!(catalog.warm_one());
-            assert!(!catalog.warm_one());
+            assert!(catalog.warm_one(None).0);
+            assert!(!catalog.warm_one(None).0);
             fs::remove_file(second).unwrap();
             catalog.scan(dir).unwrap();
             assert_eq!(catalog.entries.len(), 1);
-            assert!(!catalog.warm_one());
+            assert!(!catalog.warm_one(None).0);
         });
     }
 
@@ -243,7 +353,10 @@ mod tests {
     fn random_choice_respects_recent_history_and_directory_changes() {
         with_folder(|dir| {
             let mut catalog = Catalog::default();
-            assert!(matches!(catalog.next(dir, None), Err(Error::Empty)));
+            assert!(matches!(
+                catalog.plan(dir, &[None], None, None),
+                Err(Error::Empty)
+            ));
             let a = dir.join("a.png");
             let b = dir.join("b.jpeg");
             let c = dir.join("c.JPG");
@@ -253,8 +366,9 @@ mod tests {
             assert_eq!(
                 catalog
                     .scan(dir)
-                    .and_then(|_| catalog.choose(None, |_| 0))
+                    .and_then(|_| catalog.choose(&[None], None, |_| 0))
                     .unwrap()
+                    .anchor
                     .path,
                 a
             );
@@ -262,8 +376,9 @@ mod tests {
             assert_eq!(
                 catalog
                     .scan(dir)
-                    .and_then(|_| catalog.choose(Some(&a), |_| 0))
+                    .and_then(|_| catalog.choose(&[Some(&a)], None, |_| 0))
                     .unwrap()
+                    .anchor
                     .path,
                 b
             );
@@ -271,12 +386,24 @@ mod tests {
             assert_eq!(
                 catalog
                     .scan(dir)
-                    .and_then(|_| catalog.choose(Some(&b), |path| if path == c { 0 } else { 1 }))
+                    .and_then(|_| catalog.choose(&[Some(&b)], None, |path| if path == c {
+                        0
+                    } else {
+                        1
+                    }))
                     .unwrap()
+                    .anchor
                     .path,
                 c
             );
-            assert_eq!(catalog.next(dir, Some(&c)).unwrap().path, a);
+            assert_eq!(
+                catalog
+                    .choose(&[Some(&c)], None, |_| 1)
+                    .unwrap()
+                    .anchor
+                    .path,
+                a
+            );
         });
     }
 
@@ -288,10 +415,10 @@ mod tests {
             RgbImage::from_pixel(10, 10, Rgb([195, 106, 107]))
                 .save(&file)
                 .unwrap();
-            let first = catalog.next(dir, None).unwrap();
+            let first = catalog.plan(dir, &[None], None, None).unwrap();
             fs::rename(file, dir.join("nord_buildings.png")).unwrap();
-            let second = catalog.next(dir, None).unwrap();
-            assert_ne!(first.path, second.path);
+            let second = catalog.plan(dir, &[None], None, None).unwrap();
+            assert_ne!(first.anchor.path, second.anchor.path);
             assert_eq!(first.scheme, second.scheme);
             assert_ne!(first.scheme, crate::palette::Scheme::default());
         });
@@ -303,14 +430,19 @@ mod tests {
             let mut catalog = Catalog::default();
             let path = dir.join("image.png");
             RgbImage::new(1, 1).save(&path).unwrap();
-            let before = catalog.next(dir, None).unwrap();
+            let before = catalog.plan(dir, &[None], None, None).unwrap();
             RgbImage::from_pixel(1, 1, Rgb([192, 3, 5]))
                 .save(&path)
                 .unwrap();
-            let after = catalog.next(dir, Some(&path)).unwrap();
-            assert_ne!(before.handle.id(), after.handle.id());
+            let after = catalog
+                .plan(dir, &[Some(before.anchor.clone())], None, None)
+                .unwrap();
+            assert_ne!(
+                before.handle.unwrap().id(),
+                after.handle.as_ref().unwrap().id()
+            );
             assert_ne!(before.scheme, after.scheme);
-            let Handle::Rgba { pixels, .. } = after.handle else {
+            let Handle::Rgba { pixels, .. } = after.handle.unwrap() else {
                 panic!("worker must decode pixels");
             };
             assert_eq!(pixels.as_ref(), &[192, 3, 5, 255]);
@@ -331,8 +463,11 @@ mod tests {
             let good = dir.join("valid.png");
             RgbImage::new(1, 1).save(&good).unwrap();
             catalog.scan(dir).unwrap();
-            catalog.choose(None, |_| 0).unwrap_err();
-            assert_eq!(catalog.next(dir, None).unwrap().path, good);
+            catalog.choose(&[None], None, |_| 0).unwrap_err();
+            assert_eq!(
+                catalog.plan(dir, &[None], None, None).unwrap().anchor.path,
+                good
+            );
         });
     }
 
@@ -344,7 +479,10 @@ mod tests {
             RgbImage::new(8193, 1).save(too_wide).unwrap();
             let disguised = dir.join("fake.png");
             fs::write(disguised, b"GIF89a").unwrap();
-            assert!(matches!(catalog.next(dir, None), Err(Error::Skipped)));
+            assert!(matches!(
+                catalog.plan(dir, &[None], None, None),
+                Err(Error::Skipped)
+            ));
         });
     }
 
@@ -356,7 +494,10 @@ mod tests {
             let mut catalog = Catalog::default();
             fs::create_dir(dir.join("folder.png")).unwrap();
             symlink(dir.join("missing"), dir.join("link.png")).unwrap();
-            assert!(matches!(catalog.next(dir, None), Err(Error::Empty)));
+            assert!(matches!(
+                catalog.plan(dir, &[None], None, None),
+                Err(Error::Empty)
+            ));
         });
     }
 }

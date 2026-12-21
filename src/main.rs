@@ -777,7 +777,7 @@ impl Shell {
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
         if self.background.owns(id) {
-            return self.background.view();
+            return self.background.view(id);
         }
         if self.launcher.as_ref().is_some_and(|l| l.id == id) {
             let backdrop = backdrop(Message::Launcher(id, launcher::Message::Close));

@@ -3,7 +3,6 @@ mod files;
 mod selection;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,14 +34,12 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     Poll,
-    Warmed(u64, bool),
-    Decoded(u64, files::Decoded),
+    Warmed(u64, bool, bool),
+    Planned(u64, Box<files::Plan>),
     Failed(u64),
-    Allocated(
-        u64,
-        palette::Scheme,
-        Result<image::Allocation, image::Error>,
-    ),
+    Decoded(Request, Option<image::Handle>),
+    Allocated(Request, Result<image::Allocation, image::Error>),
+    Verified(u64, bool),
 }
 
 impl State {
@@ -53,6 +50,7 @@ impl State {
     pub fn opened(&mut self, id: window::Id) {
         if let Some(surface) = self.surfaces.get_mut(&id) {
             surface.opened = true;
+            self.refresh_outputs();
         }
     }
 
@@ -69,6 +67,7 @@ impl State {
             .is_some_and(|o| o.id == surface.output.0 && o.name.as_ref() == Some(&surface.output.1))
         {
             surface.associated = true;
+            self.refresh_outputs();
             return Task::none();
         }
         self.retry = Some(Instant::now() + RETRY);
@@ -77,6 +76,7 @@ impl State {
 
     pub fn closed(&mut self, id: window::Id) {
         if self.surfaces.remove(&id).is_some() {
+            self.refresh_outputs();
             self.retry = Some(Instant::now() + RETRY);
         }
     }
@@ -93,6 +93,7 @@ impl State {
         {
             cancelled.insert(id);
         }
+        self.refresh_outputs();
         window::close(id)
     }
 
@@ -154,46 +155,38 @@ impl State {
                 tasks.push(Task::done(crate::Message::NewLayerShell { settings, id }));
             }
         }
-        let ready = self.ready();
+        self.refresh_outputs();
         tasks.push(
             self.rotation
-                .poll(settings.filter(|_| !wanted.is_empty()), ready, now)
+                .poll(settings.filter(|_| !wanted.is_empty()), now)
                 .map(crate::Message::Background),
         );
         Task::batch(tasks)
     }
 
-    fn ready(&self) -> bool {
-        self.surfaces
-            .values()
-            .any(|surface| surface.opened && surface.associated)
+    fn refresh_outputs(&mut self) {
+        let mut ready: Vec<_> = self
+            .surfaces
+            .iter()
+            .filter(|(_, surface)| surface.associated && surface.opened)
+            .collect();
+        ready.sort_unstable_by_key(|(_, surface)| &surface.output);
+        self.rotation
+            .set_outputs(ready.into_iter().map(|(&id, _)| id).collect());
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        // The last output may have disappeared while the decoder was running.
-        if let Message::Decoded(generation, ..) = &message
-            && !self.ready()
-        {
-            if *generation == self.rotation.generation {
-                self.rotation.pending = None;
-            }
-            return Task::none();
-        }
         self.rotation.update(message, Instant::now())
     }
 
     pub fn presentation(&self) -> &palette::Presentation {
-        self.rotation
-            .current
-            .as_ref()
-            .map(|(_, presentation)| presentation)
-            .unwrap_or_else(|| palette::fallback())
+        &self.rotation.presentation
     }
 
-    pub fn view(&self) -> Element<'_, crate::Message> {
-        let content: Element<'_, crate::Message> = match &self.rotation.current {
+    pub fn view(&self, id: window::Id) -> Element<'_, crate::Message> {
+        let content: Element<'_, crate::Message> = match self.rotation.current.get(&id) {
             None => space().into(),
-            Some((allocation, _)) => image(allocation.handle().clone())
+            Some((_, allocation)) => image(allocation.handle().clone())
                 .width(Fill)
                 .height(Fill)
                 .content_fit(FIT)
@@ -207,39 +200,79 @@ impl State {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    generation: u64,
+    output: window::Id,
+    file: files::Wallpaper,
+}
+
+struct Stage {
+    plan: files::Plan,
+    allocations: HashMap<files::Wallpaper, image::Allocation>,
+    request: Option<Request>,
+}
+
 #[derive(Default)]
 struct Rotation {
     catalog: Arc<Mutex<files::Catalog>>,
     warming: bool,
     source: Option<config::Background>,
-    current: Option<(image::Allocation, palette::Presentation)>,
-    cursor: Option<PathBuf>,
+    outputs: Vec<window::Id>,
+    current: HashMap<window::Id, (files::Wallpaper, image::Allocation)>,
+    presentation: palette::Presentation,
+    anchor: Option<files::Wallpaper>,
+    failed: Option<files::Wallpaper>,
+    repair: bool,
     generation: u64,
+    stage: Option<Stage>,
     pending: Option<Instant>,
     next: Option<Instant>,
 }
 
 impl Rotation {
-    fn poll(
-        &mut self,
-        source: Option<&config::Background>,
-        ready: bool,
-        now: Instant,
-    ) -> Task<Message> {
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        self.pending = None;
+        self.stage = None;
+        self.next = None;
+    }
+
+    fn set_outputs(&mut self, outputs: Vec<window::Id>) {
+        if self.outputs == outputs {
+            return;
+        }
+        self.invalidate();
+        self.outputs = outputs;
+        self.current.retain(|id, _| self.outputs.contains(id));
+        if !self
+            .current
+            .values()
+            .any(|(file, _)| Some(file) == self.anchor.as_ref())
+        {
+            self.anchor = self
+                .outputs
+                .iter()
+                .find_map(|id| self.current.get(id).map(|(file, _)| file.clone()));
+        }
+        self.repair = self.anchor.is_some();
+    }
+
+    fn poll(&mut self, source: Option<&config::Background>, now: Instant) -> Task<Message> {
         if self.source.as_ref() != source {
             if self.source.as_ref().map(config::Background::directory)
                 != source.map(config::Background::directory)
             {
                 self.catalog = Arc::default();
+                self.failed = None;
+                self.anchor = None;
             }
-            self.warming = false;
-            self.generation += 1;
-            self.pending = None;
-            self.next = None;
-            self.cursor = None;
+            self.invalidate();
+            self.repair = false;
             self.source = source.cloned();
             if source.is_none() {
-                self.current = None;
+                self.current.clear();
+                self.presentation = palette::Presentation::default();
             }
         }
         let Some(source) = source else {
@@ -248,18 +281,15 @@ impl Rotation {
         if let Some(started) = self.pending {
             // A renderer can disappear before answering the allocation request.
             if now.duration_since(started) >= Duration::from_secs(30) {
-                self.generation += 1;
-                self.pending = None;
-                self.next = Some(now + RETRY);
+                self.retry(now);
                 eprintln!("Wallpaper request timed out");
             }
             return Task::none();
         }
         let waiting = self.next.is_some_and(|next| now < next);
-        if !ready || (waiting && !self.warming) {
+        if self.outputs.is_empty() || (waiting && !self.warming) {
             return Task::none();
         }
-        // A directory change invalidates the reply but cannot stop a blocking decode.
         let Ok(permit) = picture::DECODER.try_acquire() else {
             return Task::none();
         };
@@ -267,14 +297,15 @@ impl Rotation {
         if waiting {
             self.warming = false;
             let generation = self.generation;
+            let anchor = self.anchor.clone();
             return Task::future(async move {
-                let more = tokio::task::spawn_blocking(move || {
+                let (more, compatible) = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    catalog.lock().is_ok_and(|mut cache| cache.warm_one())
+                    catalog.lock().unwrap().warm_one(anchor.as_ref())
                 })
                 .await
-                .unwrap_or(false);
-                Message::Warmed(generation, more)
+                .unwrap_or_default();
+                Message::Warmed(generation, more, compatible)
             });
         }
         self.warming = true;
@@ -282,18 +313,26 @@ impl Rotation {
         self.generation += 1;
         let generation = self.generation;
         let directory = source.directory().to_owned();
-        let after = self.cursor.clone();
+        let current: Vec<_> = self
+            .outputs
+            .iter()
+            .map(|id| self.current.get(id).map(|(file, _)| file.clone()))
+            .collect();
+        let preserve = self.anchor.clone().filter(|_| self.repair);
+        let failed = self.failed.take();
         Task::future(async move {
             match tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                catalog
-                    .lock()
-                    .expect("decoder owns the catalog")
-                    .next(&directory, after.as_deref())
+                catalog.lock().unwrap().plan(
+                    &directory,
+                    &current,
+                    preserve.as_ref(),
+                    failed.as_ref(),
+                )
             })
             .await
             {
-                Ok(Ok(decoded)) => Message::Decoded(generation, decoded),
+                Ok(Ok(plan)) => Message::Planned(generation, Box::new(plan)),
                 Ok(Err(error)) => {
                     eprintln!("Wallpaper: {error}");
                     Message::Failed(generation)
@@ -306,47 +345,153 @@ impl Rotation {
         })
     }
 
+    fn retry(&mut self, now: Instant) {
+        self.failed = self
+            .stage
+            .as_mut()
+            .and_then(|stage| stage.request.take())
+            .map(|request| request.file);
+        self.invalidate();
+        self.next = Some(now + RETRY);
+    }
+
+    // One missing revision at a time bounds peak pixel memory. Repeated
+    // assignments only clone the allocation's reference-counted handle.
+    fn advance(&mut self, now: Instant) -> Task<Message> {
+        self.pending = Some(now);
+        let stage = self.stage.as_mut().unwrap();
+        let generation = self.generation;
+        // Consume any pixels decoded during the scan before decoding a companion.
+        let assignments = self.outputs.iter().zip(&stage.plan.choices);
+        let anchor = assignments
+            .clone()
+            .find(|(_, file)| **file == stage.plan.anchor);
+        for (&output, file) in anchor.into_iter().chain(assignments) {
+            if stage.allocations.contains_key(file) {
+                continue;
+            }
+            if let Some((_, allocation)) = self.current.values().find(|(old, _)| old == file) {
+                stage.allocations.insert(file.clone(), allocation.clone());
+                continue;
+            }
+            let request = Request {
+                generation,
+                output,
+                file: file.clone(),
+            };
+            stage.request = Some(request.clone());
+            if file == &stage.plan.anchor
+                && let Some(handle) = stage.plan.handle.take()
+            {
+                return allocate(request, handle);
+            }
+            let catalog = self.catalog.clone();
+            let file = file.clone();
+            return Task::future(async move {
+                let permit = picture::DECODER.acquire().await.unwrap();
+                let handle = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    catalog.lock().unwrap().decode(&file)
+                })
+                .await
+                .unwrap_or_default();
+                Message::Decoded(request, handle)
+            });
+        }
+        let files: Vec<_> = stage.allocations.keys().cloned().collect();
+        Task::future(async move {
+            let valid =
+                tokio::task::spawn_blocking(move || files.iter().all(files::Wallpaper::unchanged))
+                    .await
+                    .unwrap_or(false);
+            Message::Verified(generation, valid)
+        })
+    }
+
+    fn publish(&mut self, now: Instant) {
+        let stage = self.stage.take().unwrap();
+        self.current = self
+            .outputs
+            .iter()
+            .copied()
+            .zip(stage.plan.choices)
+            .map(|(id, file)| {
+                let allocation = stage.allocations[&file].clone();
+                (id, (file, allocation))
+            })
+            .collect();
+        self.anchor = Some(stage.plan.anchor);
+        if self.presentation.scheme() != stage.plan.scheme {
+            self.presentation = palette::Presentation::new(stage.plan.scheme);
+        }
+        self.repair = false;
+        self.pending = None;
+        self.next = self.source.as_ref().map(|source| now + source.interval());
+    }
+
     fn update(&mut self, message: Message, now: Instant) -> Task<Message> {
-        if let Message::Warmed(generation, more) = message
+        if let Message::Warmed(generation, more, compatible) = message
             && generation == self.generation
         {
             self.warming = more;
+            let mut seen = HashSet::new();
+            if compatible && self.current.values().any(|(file, _)| !seen.insert(file)) {
+                self.repair = true;
+                self.next = None;
+            }
+            if more {
+                return Task::done(Message::Poll);
+            }
             return Task::none();
         }
         if self.pending.is_none() {
             return Task::none();
         }
+        let expected = self.stage.as_ref().and_then(|stage| stage.request.as_ref());
         match message {
-            Message::Decoded(
-                generation,
-                files::Decoded {
-                    path,
-                    handle,
-                    scheme,
-                },
-            ) if generation == self.generation => {
-                self.cursor = Some(path);
-                return image::allocate(handle)
-                    .map(move |result| Message::Allocated(generation, scheme, result));
+            Message::Planned(generation, plan)
+                if generation == self.generation && self.stage.is_none() =>
+            {
+                self.stage = Some(Stage {
+                    plan: *plan,
+                    allocations: HashMap::new(),
+                    request: None,
+                });
+                return self.advance(now);
             }
-            Message::Failed(generation) if generation == self.generation => {}
-            Message::Allocated(generation, scheme, result) if generation == self.generation => {
-                match result {
-                    Ok(allocation) => {
-                        self.current = Some((allocation, palette::Presentation::new(scheme)));
-                        self.pending = None;
-                        self.next = self.source.as_ref().map(|source| now + source.interval());
-                        return Task::none();
-                    }
-                    Err(error) => eprintln!("Wallpaper allocation: {error}"),
+            Message::Decoded(request, handle) if Some(&request) == expected => {
+                if let Some(handle) = handle {
+                    self.pending = Some(now);
+                    return allocate(request, handle);
                 }
             }
+            Message::Allocated(request, result) if Some(&request) == expected => match result {
+                Ok(allocation) => {
+                    let stage = self.stage.as_mut().unwrap();
+                    stage.allocations.insert(request.file, allocation);
+                    stage.request = None;
+                    return self.advance(now);
+                }
+                Err(error) => eprintln!("Wallpaper allocation: {error}"),
+            },
+            Message::Verified(generation, valid)
+                if generation == self.generation && self.stage.is_some() && expected.is_none() =>
+            {
+                if valid {
+                    self.publish(now);
+                    return Task::none();
+                }
+            }
+            Message::Failed(generation) if generation == self.generation => {}
             _ => return Task::none(),
         }
-        self.pending = None;
-        self.next = Some(now + RETRY);
+        self.retry(now);
         Task::none()
     }
+}
+
+fn allocate(request: Request, handle: image::Handle) -> Task<Message> {
+    image::allocate(handle).map(move |result| Message::Allocated(request.clone(), result))
 }
 
 #[cfg(test)]
@@ -424,6 +569,37 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_with_reused_name_rejects_old_window_replies() {
+        let settings = config::Background::fixture();
+        let outputs = [(3, "DP-3".to_owned())];
+        let mut state = State::default();
+        let mut cancelled = HashSet::new();
+        let _ = state.sync(Some(&settings), &outputs, &mut cancelled);
+        let first = *state.surfaces.keys().next().unwrap();
+        let output = bar::Output {
+            id: 3,
+            name: Some("DP-3".into()),
+        };
+        state.opened(first);
+        let _ = state.associated(first, Some(&output), &mut cancelled);
+        let now = Instant::now();
+        let old = state.rotation.generation;
+        state.rotation.pending = Some(now);
+        state.closed(first);
+        assert!(state.rotation.pending.is_none());
+        state.retry = None;
+        let _ = state.sync(Some(&settings), &outputs, &mut cancelled);
+        let new = *state.surfaces.keys().next().unwrap();
+        assert_ne!(first, new);
+        let _ = state.associated(new, Some(&output), &mut cancelled);
+        state.opened(new);
+        assert_eq!(state.rotation.outputs, [new]);
+        state.rotation.pending = Some(now);
+        let _ = state.update(Message::Failed(old));
+        assert_eq!(state.rotation.pending, Some(now));
+    }
+
+    #[test]
     fn failed_and_stale_allocations_never_publish_the_candidate() {
         let now = Instant::now();
         let mut rotation = Rotation {
@@ -432,12 +608,40 @@ mod tests {
             ..Rotation::default()
         };
         let scheme = crate::palette::Scheme::from_seed([72, 179, 218]);
+        let a = super::files::Wallpaper::fixture("Cargo.toml");
+        let b = super::files::Wallpaper::fixture("Cargo.lock");
+        let request = super::Request {
+            generation: 2,
+            output: iced::window::Id::unique(),
+            file: b.clone(),
+        };
+        rotation.stage = Some(super::Stage {
+            plan: super::files::Plan {
+                anchor: a.clone(),
+                choices: vec![a, b.clone()],
+                scheme,
+                handle: None,
+            },
+            allocations: Default::default(),
+            request: Some(request.clone()),
+        });
         let failed =
-            |id| Message::Allocated(id, scheme, Err(iced::widget::image::Error::OutOfMemory));
-        let _ = rotation.update(failed(1), now);
+            |request| Message::Allocated(request, Err(iced::widget::image::Error::OutOfMemory));
+        let _ = rotation.update(
+            failed(super::Request {
+                generation: 1,
+                ..request.clone()
+            }),
+            now,
+        );
         assert_eq!(rotation.pending, Some(now));
-        let _ = rotation.update(failed(2), now);
-        assert!(rotation.current.is_none());
+        let _ = rotation.update(failed(request), now);
+        assert!(rotation.current.is_empty());
+        assert_eq!(rotation.failed, Some(b));
+        assert_eq!(
+            rotation.presentation.scheme(),
+            crate::palette::Scheme::default()
+        );
         assert_eq!(rotation.next, Some(now + RETRY));
     }
 
@@ -446,22 +650,23 @@ mod tests {
         let _worker = WORKER.lock().unwrap();
         let settings = config::Background::fixture();
         let mut rotation = Rotation::default();
+        rotation.set_outputs(vec![iced::window::Id::unique()]);
         let start = Instant::now();
-        let worker = rotation.poll(Some(&settings), true, start);
+        let worker = rotation.poll(Some(&settings), start);
         let stale = rotation.generation;
-        let _ = rotation.poll(None, false, start);
-        let _ = rotation.poll(Some(&settings), true, start);
+        let _ = rotation.poll(None, start);
+        let _ = rotation.poll(Some(&settings), start);
         assert!(rotation.pending.is_none());
         drop(worker);
-        let _ = rotation.poll(Some(&settings), true, start);
+        let _ = rotation.poll(Some(&settings), start);
         let _ = rotation.update(Message::Failed(stale), start);
         assert_eq!(rotation.pending, Some(start));
-        assert!(rotation.cursor.is_none());
+        assert!(rotation.anchor.is_none());
         let timeout = start + Duration::from_secs(30);
-        let _ = rotation.poll(Some(&settings), true, timeout);
+        let _ = rotation.poll(Some(&settings), timeout);
         assert!(rotation.pending.is_none());
         assert_eq!(rotation.next, Some(timeout + RETRY));
-        let _ = rotation.poll(Some(&settings), true, timeout + RETRY);
+        let _ = rotation.poll(Some(&settings), timeout + RETRY);
         assert!(rotation.pending.is_some());
     }
 }

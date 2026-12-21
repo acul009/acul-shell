@@ -63,12 +63,6 @@ impl Presentation {
     }
 }
 
-pub fn fallback() -> &'static Presentation {
-    static DEFAULT: std::sync::LazyLock<Presentation> =
-        std::sync::LazyLock::new(Presentation::default);
-    &DEFAULT
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Presentation, Scheme, TEXT, rgb};

@@ -20,6 +20,10 @@ fn distance(a: Summary, b: Summary) -> f64 {
         + 0.20 * (a.saturation - b.saturation).abs()
 }
 
+pub(super) fn compatible(a: Summary, b: Summary) -> bool {
+    distance(a, b) <= CUTOFF
+}
+
 fn shared_scheme(group: &[(&Path, Summary)]) -> Scheme {
     let anchor = group[0].1.scheme;
     if group.len() == 1 {
@@ -54,6 +58,7 @@ pub(super) fn assign<'a>(
     anchor: (&'a Path, Summary),
     candidates: impl Iterator<Item = (&'a Path, Summary)>,
     previous: &[Option<&Path>],
+    keep: bool,
     rank: impl Fn(&Path) -> u64,
 ) -> (Vec<&'a Path>, Scheme) {
     if previous.len() <= 1 {
@@ -63,7 +68,8 @@ pub(super) fn assign<'a>(
         .filter(|(path, _)| *path != anchor.0)
         .filter_map(|(path, summary)| {
             let delta = distance(anchor.1, summary);
-            (delta <= CUTOFF).then(|| (previous.contains(&Some(path)), delta, path, summary))
+            (delta <= CUTOFF)
+                .then(|| (previous.contains(&Some(path)) != keep, delta, path, summary))
         })
         .collect();
     pool.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(b.2)));
@@ -86,6 +92,16 @@ pub(super) fn assign<'a>(
         .take(previous.len())
         .collect();
     for i in 0..paths.len() {
+        if keep {
+            if let Some(old) = previous[i]
+                && paths[i] != old
+                && let Some(j) = (0..paths.len())
+                    .find(|&j| paths[j] == old && (j > i || previous[j] != Some(old)))
+            {
+                paths.swap(i, j);
+            }
+            continue;
+        }
         if previous[i] == Some(paths[i])
             && let Some(j) =
                 (0..paths.len()).find(|&j| paths[i] != paths[j] && previous[j] != Some(paths[i]))
@@ -127,33 +143,36 @@ mod tests {
         let a = sample("a", [190, 100, 100]);
         let b = sample("b", [170, 120, 100]);
         let c = sample("c", [20, 100, 190]);
-        let (paths, scheme) = assign(a, [c, b].into_iter(), &[None; 3], |_| 0);
+        let (paths, scheme) = assign(a, [c, b].into_iter(), &[None; 3], false, |_| 0);
         assert_eq!(paths, [a.0, b.0, a.0]);
         assert_eq!(scheme, Scheme::from_seed([180, 110, 100]));
-        let (paths, scheme) = assign(c, [a, b].into_iter(), &[None; 6], |_| 0);
+        let (paths, scheme) = assign(c, [a, b].into_iter(), &[None; 6], false, |_| 0);
         assert_eq!(paths, [c.0; 6]);
         assert_eq!(scheme, c.1.scheme);
-        assert_eq!(assign(c, std::iter::empty(), &[None; 2], |_| 0).0, [c.0; 2]);
+        assert_eq!(
+            assign(c, std::iter::empty(), &[None; 2], false, |_| 0).0,
+            [c.0; 2]
+        );
     }
 
     #[test]
     fn ranks_break_ties_within_the_closest_three_and_avoid_recent_images() {
         let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(|name| sample(name, [90; 3]));
         let rank = |path: &Path| if path == c.0 || path == e.0 { 0 } else { 1 };
-        let (paths, scheme) = assign(a, [e, d, c, b].into_iter(), &[None; 2], rank);
+        let (paths, scheme) = assign(a, [e, d, c, b].into_iter(), &[None; 2], false, rank);
         assert_eq!(paths, [a.0, c.0]);
         assert_eq!(scheme, Scheme::default());
         assert_eq!(
-            assign(a, [b, d, e, c].into_iter(), &[None; 2], rank).0,
+            assign(a, [b, d, e, c].into_iter(), &[None; 2], false, rank).0,
             paths
         );
         assert_eq!(
-            assign(a, [b, d, e, c].into_iter(), &[None; 2], |_| 0).0,
+            assign(a, [b, d, e, c].into_iter(), &[None; 2], false, |_| 0).0,
             [a.0, b.0]
         );
         let recent = [Some(c.0), Some(e.0)];
         assert_eq!(
-            assign(a, [b, d, e, c].into_iter(), &recent, rank).0,
+            assign(a, [b, d, e, c].into_iter(), &recent, false, rank).0,
             [a.0, b.0]
         );
     }
@@ -162,7 +181,7 @@ mod tests {
     fn swaps_repair_same_display_repeats() {
         let [a, b, c] = ["a", "b", "c"].map(|name| sample(name, [90; 3]));
         let previous = [Some(a.0), Some(b.0), Some(c.0)];
-        let (paths, _) = assign(a, [b, c].into_iter(), &previous, |_| 0);
+        let (paths, _) = assign(a, [b, c].into_iter(), &previous, false, |_| 0);
         for (path, old) in paths.into_iter().zip(previous) {
             assert_ne!(Some(path), old);
         }
