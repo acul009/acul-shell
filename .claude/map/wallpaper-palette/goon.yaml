@@ -1,0 +1,39 @@
+project: acul-shell
+description: Pixel-derived shell accents and optional live exports
+repo: acul009/acul-shell
+milestone: none
+default_branch: master
+handoff:
+  dir: .claude/map/wallpaper-palette
+  prefix: SESSION_HANDOFF
+workspace:
+  - name: acul-shell
+    path: "."
+    role: "binary — iced shell for niri"
+checklist:
+  quick:
+    - cargo check --locked --all-targets
+    - cargo test --locked --all-targets
+  verify:
+    - cargo fmt --check
+    - cargo check --locked --all-targets
+    - cargo test --locked --all-targets
+    - cargo build --locked --release
+    - git diff --check
+  lint:
+    - cargo clippy --locked --all-targets -- -D warnings
+key_files:
+  - AGENTS.md
+  - Cargo.toml
+  - src/palette.rs
+  - src/wallpaper.rs
+  - src/background/files.rs
+  - src/background.rs
+  - src/main.rs
+  - src/niri.rs
+  - src/config.rs
+  - src/config/default.toml
+workflow:
+  - Local tracking only. Run compositor checks in isolation.
+  - Existing dependencies only. No live desktop edits or deployment.
+  - Preserve concurrent calendar work. One commit per verified phase including handoff updates. Do not push.

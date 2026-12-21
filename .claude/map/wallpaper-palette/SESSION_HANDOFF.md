@@ -1,0 +1,26 @@
+# Wallpaper palette handoff
+
+acul-shell is a Rust 2024 iced binary with per-display bars, a launcher, popups and optional native wallpaper rotation. The current theme matches filenames. This map replaces that lookup with pixel-derived accents on the existing dark base.
+
+## Baseline and status
+
+At a590ef6 the project had 7,336 Rust lines. Calendar work is concurrent and independent. The baseline all-target check passed. The normal suite passed 102 tests with one ignored niri validation, and all 103 passed with ignored tests included after scrollbar removal. No palette implementation yet. Keep tracking local without a GitHub milestone or project.
+
+Read [the plan](MAP_PLAN.md), then start with the first pending phase.
+
+1. [Extraction and contrast](MAP_PHASE_1.md) — pending
+2. [Dynamic themes and niri](MAP_PHASE_2.md) — pending
+3. [Native pairing](MAP_PHASE_3.md) — pending
+4. [External tracking](MAP_PHASE_4.md) — pending
+5. [Optional Alacritty export](MAP_PHASE_5.md) — pending
+6. [Visual and performance verification](MAP_PHASE_6.md) — pending
+
+## Starting work
+
+Read AGENTS.md, the installed iced skill and Rust guides, then src/palette.rs for current roles, src/wallpaper.rs for external links, src/background/files.rs for bounded decoding, src/background.rs for image acceptance, src/main.rs for routing and src/niri.rs for publication.
+
+Start with a pure test-gated Rust sampler on borrowed image::RgbaImage. Do not add dependencies. Test neutral fallback, periodic inputs, hue wraparound, area support and contrast after rounding. Keep theme construction and filesystem work out of views. The current niri ownership check accepts only four generated active colors. Change that before any arbitrary write. Alacritty main-file values override imports. Test hot reload with an isolated preseeded fixture.
+
+## Checks and handoff
+
+Use cargo check --locked --all-targets and cargo test --locked --all-targets. Local socket tests require Unix socket access. Run cargo fmt --check, cargo clippy --locked --all-targets -- -D warnings, cargo build --locked --release and git diff --check before finishing. Inspect target/release/acul-shell --help. Use isolated niri only for GUI testing. Record actual verification and outstanding risks here, update phase status and review the diff. Commit each completed phase separately including its handoff update. No live configuration changes or pushes.
