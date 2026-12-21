@@ -44,7 +44,10 @@ fn enabled(item: &MenuItem) -> bool {
 fn row_style(theme: &iced::Theme, selected: bool, status: button::Status) -> button::Style {
     let (background, text_color) = match status {
         button::Status::Disabled => (None, palette::MUTED),
-        _ if selected => (Some(theme.palette().primary.into()), palette::ON_SAGE),
+        _ if selected => (
+            Some(theme.palette().primary.into()),
+            theme.extended_palette().primary.base.text,
+        ),
         button::Status::Hovered | button::Status::Pressed => {
             (Some(palette::HOVER.into()), palette::TEXT)
         }

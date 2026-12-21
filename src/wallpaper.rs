@@ -6,14 +6,14 @@ use std::time::Duration;
 use iced::Subscription;
 use iced::futures::{SinkExt, Stream};
 
-use crate::palette::Accent;
+use crate::palette::{Presentation, Scheme};
 
-pub fn accent(path: &Path) -> Accent {
+pub fn accent(path: &Path) -> Scheme {
     match path.file_stem().and_then(|stem| stem.to_str()) {
-        Some("nord_buildings") => Accent::Arctic,
-        Some("cpu_city") => Accent::Amber,
-        Some("ign_yourName") => Accent::Violet,
-        _ => Accent::Sage,
+        Some("nord_buildings") => Scheme::from_seed([127, 180, 202]),
+        Some("cpu_city") => Scheme::from_seed([196, 164, 116]),
+        Some("ign_yourName") => Scheme::from_seed([162, 146, 179]),
+        _ => Scheme::default(),
     }
 }
 
@@ -25,7 +25,7 @@ fn directory() -> Option<PathBuf> {
         .map(|dir| dir.join("wpaperd/wallpapers"))
 }
 
-fn sample(dir: &Path, names: &[String]) -> HashMap<String, Accent> {
+fn sample(dir: &Path, names: &[String]) -> HashMap<String, Scheme> {
     names.iter().filter_map(|name| {
         let path = Path::new(name);
         if !matches!(path.components().next(), Some(Component::Normal(part)) if part == path.as_os_str()) {
@@ -40,13 +40,13 @@ fn sample(dir: &Path, names: &[String]) -> HashMap<String, Accent> {
 pub struct State {
     generation: u64,
     outputs: Vec<(u32, String)>,
-    colors: HashMap<String, Accent>,
+    colors: HashMap<String, Presentation>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Sample {
     generation: u64,
-    colors: HashMap<String, Accent>,
+    colors: HashMap<String, Scheme>,
 }
 
 impl State {
@@ -78,12 +78,18 @@ impl State {
 
     pub fn update(&mut self, sample: Sample) {
         if sample.generation == self.generation {
-            self.colors = sample.colors;
+            self.colors = sample
+                .colors
+                .into_iter()
+                .map(|(name, scheme)| (name, Presentation::new(scheme)))
+                .collect();
         }
     }
 
-    pub fn get(&self, name: &str) -> Accent {
-        self.colors.get(name).copied().unwrap_or_default()
+    pub fn get(&self, name: &str) -> &Presentation {
+        self.colors
+            .get(name)
+            .unwrap_or_else(|| crate::palette::fallback())
     }
 }
 
@@ -110,17 +116,17 @@ fn listen(input: &(u64, Vec<String>)) -> impl Stream<Item = Sample> + use<> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Accent, Sample, State, accent};
+    use super::{Sample, Scheme, State, accent};
     use std::path::Path;
 
     #[test]
     fn exact_stems_select_accents() {
         for (file, expected) in [
-            ("a/nord_buildings.png", Accent::Arctic),
-            ("cpu_city.jpeg", Accent::Amber),
-            ("ign_yourName.jpg", Accent::Violet),
-            ("nord_alone_tree.png", Accent::Sage),
-            ("cpu_city_old.png", Accent::Sage),
+            ("a/nord_buildings.png", Scheme::from_seed([127, 180, 202])),
+            ("cpu_city.jpeg", Scheme::from_seed([196, 164, 116])),
+            ("ign_yourName.jpg", Scheme::from_seed([162, 146, 179])),
+            ("nord_alone_tree.png", Scheme::default()),
+            ("cpu_city_old.png", Scheme::default()),
         ] {
             assert_eq!(accent(Path::new(file)), expected);
         }
@@ -132,12 +138,15 @@ mod tests {
         state.track(vec![(1, "DP-1".into())]);
         let old = Sample {
             generation: state.generation,
-            colors: [("DP-1".into(), Accent::Amber)].into(),
+            colors: [("DP-1".into(), Scheme::from_seed([196, 164, 116]))].into(),
         };
         state.update(old.clone());
-        assert_eq!(state.get("DP-1"), Accent::Amber);
+        assert_eq!(
+            state.get("DP-1").scheme(),
+            Scheme::from_seed([196, 164, 116])
+        );
         state.track(vec![(2, "DP-1".into())]);
         state.update(old);
-        assert_eq!(state.get("DP-1"), Accent::Sage);
+        assert_eq!(state.get("DP-1").scheme(), Scheme::default());
     }
 }

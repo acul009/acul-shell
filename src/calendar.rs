@@ -120,7 +120,7 @@ impl State {
                 if date == Some(self.today) {
                     cell = cell.style(|theme: &iced::Theme| {
                         container::background(theme.palette().primary)
-                            .color(palette::ON_SAGE)
+                            .color(theme.extended_palette().primary.base.text)
                             .border(border::rounded(9))
                     });
                 }

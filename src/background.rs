@@ -174,12 +174,8 @@ impl State {
         self.rotation.update(message, Instant::now())
     }
 
-    pub fn accent(&self) -> palette::Accent {
-        self.rotation
-            .current
-            .as_ref()
-            .map(|(path, _)| wallpaper::accent(path))
-            .unwrap_or_default()
+    pub fn presentation(&self) -> &palette::Presentation {
+        &self.rotation.presentation
     }
 
     pub fn view(&self) -> Element<'_, crate::Message> {
@@ -219,6 +215,7 @@ impl State {
 
 #[derive(Default)]
 struct Rotation {
+    presentation: palette::Presentation,
     decoder: std::sync::Arc<tokio::sync::Mutex<()>>,
     source: Option<config::Background>,
     current: Option<(PathBuf, image::Allocation)>,
@@ -243,6 +240,7 @@ impl Rotation {
             self.source = source.cloned();
             if source.is_none() {
                 self.current = None;
+                self.presentation = palette::Presentation::default();
             }
         }
         let Some(source) = source else {
@@ -308,6 +306,7 @@ impl Rotation {
             Message::Allocated(generation, path, result) if generation == self.generation => {
                 match result {
                     Ok(allocation) => {
+                        self.presentation = palette::Presentation::new(wallpaper::accent(&path));
                         self.current = Some((path, allocation));
                         self.pending = None;
                         self.next = self.source.as_ref().map(|source| now + source.interval());

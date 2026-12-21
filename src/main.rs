@@ -234,7 +234,7 @@ impl Shell {
 
     fn theme(&self, id: window::Id) -> iced::Theme {
         if self.settings.background().is_some() {
-            return self.background.accent().theme();
+            return self.background.presentation().theme();
         }
         let parent = self
             .menu
@@ -249,9 +249,8 @@ impl Shell {
             .or_else(|| self.bars.get(&parent)?.output.as_ref());
         output
             .and_then(|output| output.name.as_deref())
-            .map(|name| self.wallpapers.get(name))
-            .unwrap_or_default()
-            .theme()
+            .map(|name| self.wallpapers.get(name).theme())
+            .unwrap_or_else(|| palette::fallback().theme())
     }
 
     fn subscription(&self, listener: ipc::Listener) -> Subscription<Message> {
@@ -494,11 +493,11 @@ impl Shell {
 
     fn sync_colors(&mut self) -> Task<Message> {
         let accent = if self.settings.background().is_some() {
-            self.background.accent()
+            self.background.presentation().scheme()
         } else {
             self.workspaces
                 .focused_output()
-                .map(|name| self.wallpapers.get(name))
+                .map(|name| self.wallpapers.get(name).scheme())
                 .unwrap_or_default()
         };
         self.niri

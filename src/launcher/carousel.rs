@@ -115,7 +115,11 @@ pub(super) fn view(state: &State, position: usize) -> Element<'_, Message> {
                     let hovered =
                         matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
-                        background: (hovered || selected).then_some(palette::HOVER.into()),
+                        background: if selected {
+                            Some(theme.extended_palette().primary.weak.color.into())
+                        } else {
+                            hovered.then_some(palette::HOVER.into())
+                        },
                         border: if selected {
                             border::rounded(16).color(theme.palette().primary).width(2)
                         } else if hovered {

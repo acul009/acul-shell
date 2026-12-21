@@ -9,7 +9,7 @@ At a590ef6 the project had 7,336 Rust lines. Calendar work is concurrent and ind
 Read [the plan](MAP_PLAN.md), then start with the first pending phase if any.
 
 1. [Extraction and contrast](MAP_PHASE_1.md) — verified
-2. [Dynamic themes and niri](MAP_PHASE_2.md) — pending
+2. [Dynamic themes and niri](MAP_PHASE_2.md) — verified
 3. [Native pairing](MAP_PHASE_3.md) — pending
 4. [External tracking](MAP_PHASE_4.md) — pending
 5. [Optional Alacritty export](MAP_PHASE_5.md) — pending
@@ -28,3 +28,7 @@ Use cargo check --locked --all-targets and cargo test --locked --all-targets. Lo
 ### Phase 1
 
 All 112 tests including ignored checks passed, as did format, all-target check, strict Clippy and diff checks. Ten local wallpapers showed that a minimum RGB spread of 16 selected their shared dark backdrop. Raised it to 40 and tested a slate background with a colorful detail. Sampling stays test-only until its production consumer is ready.
+
+### Phase 2
+
+113 tests passed including niri validation. Format, all-target check, strict Clippy and diff checks passed. Shell consumers use the validated foreground and selection tint. External and native sources still use stem inputs until migrated.
