@@ -174,10 +174,19 @@ fn centered(width: f32, center: f32) -> (i32, i32) {
     (left, right - left)
 }
 
-/// German weekday and local 24-hour time for the shared clock sample.
-pub fn format_clock(time: NaiveDateTime) -> String {
+/// Both sides of the moon come from the same clock sample.
+#[derive(Debug, PartialEq)]
+pub struct Clock {
+    date: String,
+    time: String,
+}
+
+pub fn format_clock(time: NaiveDateTime) -> Clock {
     let day = crate::calendar::WEEKDAYS[time.weekday().num_days_from_monday() as usize];
-    format!("{day} {}", time.format("%d.%m.%Y | %H:%M"))
+    Clock {
+        date: format!("{day} {}", time.format("%d.%m.%Y")),
+        time: time.format("%H:%M").to_string(),
+    }
 }
 
 /// Track absolute minutes and timezone changes, including repeated local hours.
@@ -254,7 +263,7 @@ impl State {
     pub fn view<'a>(
         &self,
         id: window::Id,
-        clock: &'a str,
+        clock: &'a Clock,
         workspaces: &'a [Workspace],
         items: &'a [tray::Item],
         moon: svg::Handle,
@@ -267,23 +276,33 @@ impl State {
             }),
             Measurement::Left,
         );
-        let center = sensor(menu_button(
-            id,
-            Menu::Calendar,
-            row![
-                svg(moon).width(ICON_SIZE as f32).height(ICON_SIZE as f32),
-                text(clock)
-                    .size(15)
-                    .font(iced::Font {
-                        weight: iced::font::Weight::Medium,
-                        ..iced::Font::default()
-                    })
-                    .height(CONTENT_SIZE as f32)
-                    .align_y(Center)
-            ]
-            .spacing(6)
-            .align_y(Center),
-        ))
+        const LABEL_WIDTH: f32 = 110.;
+        let center = sensor(
+            menu_button(
+                id,
+                Menu::Calendar,
+                row![
+                    text(&clock.date)
+                        .wrapping(text::Wrapping::None)
+                        .size(14)
+                        .color(palette::MUTED)
+                        .width(LABEL_WIDTH)
+                        .align_x(iced::Right),
+                    svg(moon).width(ICON_SIZE as f32).height(ICON_SIZE as f32),
+                    text(&clock.time)
+                        .size(18)
+                        .font(iced::Font {
+                            weight: iced::font::Weight::Medium,
+                            ..iced::Font::default()
+                        })
+                        .width(LABEL_WIDTH)
+                        .align_x(Center)
+                ]
+                .spacing(10)
+                .align_y(Center),
+            )
+            .padding([PADDING as u16, 12]),
+        )
         .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
         .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
         let icons = (!items.is_empty()).then(|| {
@@ -366,12 +385,22 @@ mod tests {
     fn clock_uses_german_weekdays_and_24_hour_time() {
         let monday = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).expect("valid date");
         let time = monday.and_hms_opt(0, 19, 0).expect("valid time");
-        assert_eq!(format_clock(time), "Mo 21.12.2026 | 00:19");
+        assert_eq!(
+            format_clock(time),
+            Clock {
+                date: "Mo 21.12.2026".into(),
+                time: "00:19".into()
+            }
+        );
         for (offset, day) in ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
             .iter()
             .enumerate()
         {
-            assert!(format_clock(time + chrono::TimeDelta::days(offset as i64)).starts_with(day));
+            assert!(
+                format_clock(time + chrono::TimeDelta::days(offset as i64))
+                    .date
+                    .starts_with(day)
+            );
         }
     }
 
@@ -379,10 +408,19 @@ mod tests {
     fn clock_rolls_over_at_midnight() {
         let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).expect("valid date");
         let time = date.and_hms_opt(23, 59, 59).expect("valid time");
-        assert_eq!(format_clock(time), "Do 31.12.2026 | 23:59");
+        assert_eq!(
+            format_clock(time),
+            Clock {
+                date: "Do 31.12.2026".into(),
+                time: "23:59".into()
+            }
+        );
         assert_eq!(
             format_clock(time + chrono::TimeDelta::seconds(1)),
-            "Fr 01.01.2027 | 00:00"
+            Clock {
+                date: "Fr 01.01.2027".into(),
+                time: "00:00".into()
+            }
         );
     }
 }

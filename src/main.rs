@@ -98,7 +98,7 @@ struct Shell {
     settings: config::Settings,
     events: shell::ShellReceiver,
     bars: HashMap<window::Id, bar::State>,
-    clock: String,
+    clock: bar::Clock,
     sky: sky::Today,
     workspaces: workspaces::Snapshot,
     tray: Option<Arc<Client>>,
