@@ -15,11 +15,16 @@ const LIMIT: u64 = 64 * 1024;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub sync_niri: bool,
+    pub sync_alacritty: bool,
     location: Option<Location>,
     background: Option<Background>,
 }
 
 impl Settings {
+    pub fn exports_enabled(&self) -> bool {
+        self.sync_niri || self.sync_alacritty
+    }
+
     /// Local coordinates when solar times are configured.
     pub fn location(&self) -> Option<Location> {
         self.location
@@ -88,6 +93,8 @@ impl Background {
 struct Document {
     #[serde(default)]
     sync_niri: bool,
+    #[serde(default)]
+    sync_alacritty: bool,
     location: Option<Coordinates>,
     #[serde(default)]
     background: Options,
@@ -170,6 +177,7 @@ impl TryFrom<Document> for Settings {
         };
         Ok(Self {
             sync_niri: doc.sync_niri,
+            sync_alacritty: doc.sync_alacritty,
             location,
             background,
         })
@@ -347,6 +355,10 @@ mod tests {
 
     #[test]
     fn embedded_template_and_omitted_tables_match_defaults() {
+        let terminal = parse("sync_alacritty = true").unwrap();
+        assert!(terminal.exports_enabled());
+        assert!(terminal.sync_alacritty);
+        assert!(!terminal.sync_niri);
         for input in [TEMPLATE, "", "[background]"] {
             assert_eq!(parse(input).unwrap(), Settings::default());
         }

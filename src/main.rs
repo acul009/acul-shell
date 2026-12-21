@@ -4,6 +4,7 @@ mod background;
 mod bar;
 mod calendar;
 mod config;
+mod export;
 mod ipc;
 mod launcher;
 mod niri;
@@ -93,7 +94,7 @@ fn run() -> Result<(), Error> {
 
 struct Shell {
     background: background::State,
-    niri: niri::State,
+    exports: export::State,
     settings: config::Settings,
     wallpapers: wallpaper::State,
     events: shell::ShellReceiver,
@@ -181,7 +182,7 @@ async fn focused_output() -> Option<String> {
 #[derive(Debug, Clone)]
 enum Message {
     Background(background::Message),
-    Niri(niri::Message),
+    Export(export::Message),
     Settings(config::Settings),
     Wallpaper(wallpaper::Sample),
     Command(ipc::Command),
@@ -216,7 +217,7 @@ impl Shell {
         Self {
             settings: config::Settings::default(),
             background: background::State::default(),
-            niri: niri::State::default(),
+            exports: export::State::default(),
             wallpapers: wallpaper::State::default(),
             events,
             tray: None,
@@ -489,7 +490,7 @@ impl Shell {
         } else {
             outputs
         });
-        if self.settings.sync_niri {
+        if self.settings.exports_enabled() {
             Task::batch([surfaces, self.sync_colors()])
         } else {
             surfaces
@@ -505,9 +506,13 @@ impl Shell {
                 .map(|name| self.wallpapers.get(name).scheme())
                 .unwrap_or_default()
         };
-        self.niri
-            .sync(self.settings.sync_niri, accent)
-            .map(Message::Niri)
+        self.exports
+            .sync(
+                self.settings.sync_niri,
+                self.settings.sync_alacritty,
+                accent,
+            )
+            .map(Message::Export)
     }
 
     fn refresh_clock(&mut self, now: chrono::DateTime<chrono::Local>) {
@@ -524,7 +529,7 @@ impl Shell {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Niri(message) => return self.niri.update(message).map(Message::Niri),
+            Message::Export(message) => return self.exports.update(message).map(Message::Export),
             Message::Background(background::Message::Poll) => return self.sync_outputs(),
             Message::Background(message) => {
                 let task = self.background.update(message).map(Message::Background);
@@ -532,7 +537,7 @@ impl Shell {
             }
             Message::Wallpaper(sample) => {
                 self.wallpapers.update(sample);
-                if self.settings.sync_niri {
+                if self.settings.exports_enabled() {
                     return self.sync_colors();
                 }
             }
@@ -602,7 +607,7 @@ impl Shell {
                     );
                 }
                 self.workspaces = workspaces;
-                if self.settings.sync_niri {
+                if self.settings.exports_enabled() {
                     return self.sync_colors();
                 }
             }

@@ -3,6 +3,17 @@
 # include "~/.config/acul-shell/niri-colors.kdl" optional=true
 sync_niri = false
 
+# Optional Alacritty cursor and selection colors. Enable first so the shell
+# creates alacritty-colors.toml beside this file. In Alacritty, move only
+# [colors.cursor] and [colors.selection] into a neighboring fallback.toml.
+# Merge these settings into the existing [general] table, keeping other imports.
+# live_config_reload = true
+# import = ["fallback.toml", "~/.config/acul-shell/alacritty-colors.toml"]
+# Use the actual path if XDG_CONFIG_HOME differs. Start Alacritty once after
+# setup. Disabling restores fallback colors on reload. To undo setup, remove
+# the two imports and restore the original tables.
+sync_alacritty = false
+
 [background]
 # To let acul-shell manage the wallpaper, enable this and set an absolute directory.
 enabled = false

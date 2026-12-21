@@ -12,7 +12,7 @@ Read [the plan](MAP_PLAN.md), then start with the first pending phase if any.
 2. [Dynamic themes and niri](MAP_PHASE_2.md) — verified
 3. [Native pairing](MAP_PHASE_3.md) — verified
 4. [External tracking](MAP_PHASE_4.md) — verified
-5. [Optional Alacritty export](MAP_PHASE_5.md) — pending
+5. [Optional Alacritty export](MAP_PHASE_5.md) — verified
 6. [Visual and performance verification](MAP_PHASE_6.md) — pending
 
 ## Starting work
@@ -40,3 +40,7 @@ All 114 tests passed with ignored checks, formatting, Clippy, diff and all-targe
 ### Phase 4
 
 All 114 tests passed including ignored checks. Formatting, strict Clippy, diff and all-target checks passed. Verified shared file deduplication, 30 idle polls, same-size replacement, invalid targets, output changes and stale samples. Both providers now use image content.
+
+### Phase 5
+
+116 tests passed including ignored validation. Format, all-target check, strict Clippy and diff checks passed. In one running isolated Alacritty 0.17 instance, the cursor changed from #6B92B6 to #C97879 and back. Disabling restored the fixture fallback #33DD44 while niri stayed blue. Verified with reload logs and screenshot pixels. Existing live terminal configuration was left alone.
