@@ -278,17 +278,21 @@ impl State {
         );
         const LABEL_WIDTH: f32 = 110.;
         const LABEL_PADDING: f32 = 11.;
+        // Centering within a left-padded slot nudges the date 2 px toward the moon.
+        let date = container(
+            text(&clock.date)
+                .wrapping(text::Wrapping::None)
+                .size(14)
+                .color(palette::MUTED),
+        )
+        .padding(iced::Padding::ZERO.left(4))
+        .center_x(LABEL_WIDTH);
         let center = sensor(
             menu_button(
                 id,
                 Menu::Calendar,
                 row![
-                    text(&clock.date)
-                        .wrapping(text::Wrapping::None)
-                        .size(14)
-                        .color(palette::MUTED)
-                        .width(LABEL_WIDTH)
-                        .align_x(Center),
+                    date,
                     svg(moon).width(ICON_SIZE as f32).height(ICON_SIZE as f32),
                     text(&clock.time)
                         .size(18)
