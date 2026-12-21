@@ -6,7 +6,7 @@ use iced::{Element, Event, Point, Rectangle, Renderer, Theme, color, mouse, wind
 
 use super::Message;
 
-const DURATION: Duration = Duration::from_millis(1200);
+const DURATION: Duration = Duration::from_millis(1800);
 const CENTER: Point = Point::new(50., 50.);
 const RADIUS: f32 = 45.;
 
@@ -33,8 +33,8 @@ impl State {
         let start = *self.start.get_or_insert(now);
         let elapsed = now.saturating_duration_since(start);
         let t = (elapsed.as_secs_f64() / DURATION.as_secs_f64()).min(1.);
-        // Run one lunation with a quadratic ease-out, then retain the live phase.
-        let phase = (target - (1. - t).powi(2)).rem_euclid(1.);
+        // Sweep through two lunations, easing into the live phase.
+        let phase = (target - 2. * (1. - t).powi(3)).rem_euclid(1.);
         if self.phase != Some(phase) {
             self.phase = Some(phase);
             self.light.clear();
@@ -134,8 +134,12 @@ mod tests {
         let start = Instant::now();
         assert!(state.advance(start, 0.125));
         assert_eq!(state.phase, Some(0.125));
+        assert!(state.advance(start + DURATION / 4, 0.125));
+        assert_eq!(state.phase, Some(0.28125));
         assert!(state.advance(start + DURATION / 2, 0.125));
         assert_eq!(state.phase, Some(0.875));
+        assert!(state.advance(start + DURATION * 3 / 4, 0.125));
+        assert_eq!(state.phase, Some(0.09375));
         assert!(!state.advance(start + DURATION, 0.125));
         assert_eq!(state.phase, Some(0.125));
         assert!(!state.advance(start + DURATION * 2, 0.25));

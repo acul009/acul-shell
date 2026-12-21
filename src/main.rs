@@ -12,6 +12,7 @@ mod palette;
 mod picture;
 mod session;
 mod sky;
+mod stars;
 mod tray;
 mod workspaces;
 
@@ -800,7 +801,7 @@ impl Shell {
                 Content::Calendar(state) => {
                     let panel = container(opaque(
                         state
-                            .view(&self.sky)
+                            .view(&self.sky, self.settings.stars)
                             .map(move |message| Message::Calendar(id, message)),
                     ))
                     .padding(iced::Padding::new(4.).top(bar::HEIGHT as f32))

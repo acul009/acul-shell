@@ -5,7 +5,6 @@ mod catalog;
 mod entry;
 mod launch;
 mod search;
-mod stars;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,7 +12,7 @@ use std::time::{Duration, Instant};
 use iced::widget::{column, container, image, operation, stack, svg, text, text_input};
 use iced::{Element, Fill, Task, border, mouse};
 
-use crate::palette;
+use crate::{palette, stars};
 
 const SEARCH: &str = "launcher-search";
 

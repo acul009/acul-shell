@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path};
 use iced::{Color, Element, Event, Fill, Point, Rectangle, Renderer, Theme, mouse, window};
 
-use super::Message;
 use crate::config::Stars;
 
 const INTERVAL: Duration = Duration::from_millis(60);
@@ -22,7 +21,7 @@ const STARS: [(f32, f32); 8] = [
     (0.116, 0.90),
 ];
 
-pub(super) fn view(settings: Stars) -> Element<'static, Message> {
+pub fn view<Message: 'static>(settings: Stars) -> Element<'static, Message> {
     if !settings.enabled {
         return iced::widget::space().width(Fill).height(Fill).into();
     }
@@ -43,7 +42,7 @@ struct State {
     highlights: Cache,
 }
 
-impl canvas::Program<Message> for Starfield {
+impl<Message> canvas::Program<Message> for Starfield {
     type State = State;
 
     fn update(

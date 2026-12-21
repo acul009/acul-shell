@@ -3,10 +3,10 @@ mod moon;
 
 use chrono::{Datelike, Months, NaiveDate};
 use iced::keyboard::key::Named;
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{button, column, container, row, stack, text};
 use iced::{Center, Element, Fill, border};
 
-use crate::{palette, sky};
+use crate::{config, palette, sky, stars};
 
 const MONTHS: [&str; 12] = [
     "Januar",
@@ -80,7 +80,7 @@ impl State {
         self.month.with_day(index.checked_sub(offset)? + 1)
     }
 
-    pub fn view(&self, sky: &sky::Today) -> Element<'_, Message> {
+    pub fn view(&self, sky: &sky::Today, stars: config::Stars) -> Element<'_, Message> {
         let title = format!(
             "{} {}",
             MONTHS[self.month.month0() as usize],
@@ -132,7 +132,8 @@ impl State {
             .style(button::subtle)
             .on_press(Message::Today);
         let mut content = column![
-            moon::view(sky.lunation()),
+            stack![container(moon::view(sky.lunation())).center_x(Fill)]
+                .push_under(stars::view(stars)),
             text(format!("Heute · {}", sky.name()))
                 .size(15)
                 .color(palette::MUTED),
