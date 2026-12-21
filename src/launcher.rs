@@ -1,4 +1,5 @@
 //! Application grid adapted from Baka Launcher (see launcher/LICENSE).
+use crate::palette;
 mod calculator;
 mod catalog;
 mod entry;
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use iced::widget::{
     button, column, container, grid, image, operation, scrollable, svg, text, text_input,
 };
-use iced::{Border, Center, Element, Fill, Task, border, color};
+use iced::{Border, Center, Element, Fill, Task, border};
 
 const SEARCH: &str = "launcher-search";
 const GRID: &str = "launcher-results";
@@ -202,19 +203,15 @@ impl State {
             .style(move |_, status| button::Style {
                 background: Some(
                     match status {
-                        button::Status::Hovered | button::Status::Pressed => color!(0x313244),
-                        _ if first => color!(0x26263b),
-                        _ => color!(0x191926),
+                        button::Status::Hovered | button::Status::Pressed => palette::HOVER,
+                        _ if first => palette::HOVER,
+                        _ => palette::PANEL,
                     }
                     .into(),
                 ),
-                text_color: color!(0xcdd6f4),
+                text_color: palette::TEXT,
                 border: Border {
-                    color: if first {
-                        color!(0xb4befe)
-                    } else {
-                        color!(0x313244)
-                    },
+                    color: if first { palette::SAGE } else { palette::EDGE },
                     width: 1.,
                     radius: 9.into(),
                 },
@@ -244,10 +241,10 @@ impl State {
                         text(result)
                             .size(32)
                             .wrapping(text::Wrapping::WordOrGlyph)
-                            .color(color!(0xb4befe)),
+                            .color(palette::SAGE),
                         text("Click to copy · Enter to copy and close")
                             .size(14)
-                            .color(color!(0xcdd6f4)),
+                            .color(palette::MUTED),
                     ]
                     .spacing(8)
                     .width(Fill),
@@ -258,7 +255,7 @@ impl State {
                 .on_press(Message::Copy(result.clone())),
             );
         } else if let Some(error) = &self.error {
-            body = body.push(text(error).size(14).color(color!(0xf38ba8)));
+            body = body.push(text(error).size(14).color(palette::ERROR));
         } else if self.loading {
             body = body.push(text("Loading applications…"));
         } else if self.visible.is_empty() {
@@ -281,7 +278,7 @@ impl State {
             .padding(22)
             .max_width(1000)
             .max_height(650)
-            .style(|_| container::background(color!(0x10111b)).border(border::rounded(18)))
+            .style(|_| container::background(palette::PANEL).border(border::rounded(18)))
             .into()
     }
 }

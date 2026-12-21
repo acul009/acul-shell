@@ -13,7 +13,8 @@ use system_tray::item::{IconPixmap, Status, StatusNotifierItem};
 use system_tray::menu::TrayMenu;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::Message;
+use crate::bar::{CONTENT_SIZE, ICON_SIZE};
+use crate::{Menu, Message};
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -128,7 +129,7 @@ impl Item {
 
     fn primary(&self, parent: window::Id) -> Message {
         if self.menu_only && self.path.is_some() {
-            Message::OpenMenu(parent, self.address.clone())
+            Message::OpenMenu(parent, Menu::Tray(self.address.clone()))
         } else {
             Message::Activate(ActivateRequest::Default {
                 address: self.address.clone(),
@@ -212,14 +213,33 @@ pub fn activate(client: Arc<Client>, req: ActivateRequest) -> Task<Message> {
     )
 }
 
+const ICON_PADDING: i32 = (CONTENT_SIZE - ICON_SIZE) / 2;
+const ICON_GAP: i32 = 6;
+
+/// Left edge of the icon inside the scrollable tray row.
+pub fn icon_offset(index: usize) -> f32 {
+    ICON_PADDING as f32 + (CONTENT_SIZE + ICON_GAP) as f32 * index as f32
+}
+
 pub fn view(id: window::Id, items: &[Item]) -> Element<'_, Message> {
     row(items.iter().map(|item| {
         let icon: Element<'_, Message> = match &item.icon {
-            Icon::Raster(h) => image(h.clone()).width(20).height(20).into(),
-            Icon::Svg(h) => svg(h.clone()).width(20).height(20).into(),
-            Icon::Letter(s) => text(s).size(14).width(20).height(20).center().into(),
+            Icon::Raster(h) => image(h.clone())
+                .width(ICON_SIZE as f32)
+                .height(ICON_SIZE as f32)
+                .into(),
+            Icon::Svg(h) => svg(h.clone())
+                .width(ICON_SIZE as f32)
+                .height(ICON_SIZE as f32)
+                .into(),
+            Icon::Letter(s) => text(s)
+                .size(14)
+                .width(ICON_SIZE as f32)
+                .height(ICON_SIZE as f32)
+                .center()
+                .into(),
         };
-        let target = mouse_area(container(icon).padding(4))
+        let target = mouse_area(container(icon).padding(ICON_PADDING as u16))
             .interaction(mouse::Interaction::Pointer)
             .on_press(item.primary(id))
             .on_middle_press(Message::Activate(ActivateRequest::Secondary {
@@ -229,13 +249,13 @@ pub fn view(id: window::Id, items: &[Item]) -> Element<'_, Message> {
             }));
         if item.path.is_some() {
             target
-                .on_right_press(Message::OpenMenu(id, item.address.clone()))
+                .on_right_press(Message::OpenMenu(id, Menu::Tray(item.address.clone())))
                 .into()
         } else {
             target.into()
         }
     }))
-    .spacing(2)
+    .spacing(ICON_GAP as f32)
     .into()
 }
 
@@ -342,7 +362,7 @@ mod tests {
         let id = window::Id::unique();
         let mut item = Item::new("chat".into(), source(), None);
         assert!(
-            matches!(item.primary(id), Message::OpenMenu(parent, address) if parent == id && address == "chat")
+            matches!(item.primary(id), Message::OpenMenu(parent, Menu::Tray(address)) if parent == id && address == "chat")
         );
         item.menu_only = false;
         assert!(matches!(

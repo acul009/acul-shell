@@ -1,21 +1,26 @@
 //! Per-output status bar and Wayland input regions.
+use crate::palette;
 use std::time::Duration;
 
 use chrono::{Datelike, Local, NaiveDateTime};
 use iced::futures::{SinkExt, Stream};
 use iced::widget::{button, container, row, scrollable, sensor, space, svg, text};
-use iced::{Center, Element, Fill, Task, border, color, window};
+use iced::{Center, Element, Fill, Task, border, window};
 use iced_exwlshell::actions::RegionActionCB;
 use iced_wayland_subscriber::ExWlOutputInfo;
 
-use crate::{Message, tray};
+use crate::{Menu, Message, tray};
 
 /// Logical height reserved on each display.
 pub const HEIGHT: u32 = 40;
 const INSET: i32 = 4;
-const SESSION_WIDTH: i32 = 44;
+const BOX_SIZE: i32 = HEIGHT as i32 - 2 * INSET;
+const PADDING: i32 = 4;
+/// Space inside each bar box after equal padding on all four sides.
+pub const CONTENT_SIZE: i32 = BOX_SIZE - 2 * PADDING;
+pub const ICON_SIZE: i32 = 20;
 const GAP: i32 = 4;
-const TRAY_END: i32 = INSET + SESSION_WIDTH + GAP;
+const TRAY_END: i32 = INSET + BOX_SIZE + GAP;
 
 /// Wayland output identity and optional compositor name.
 #[derive(Clone, Debug)]
@@ -57,9 +62,12 @@ pub enum Measurement {
 impl State {
     /// Horizontal tray anchor in bar coordinates, accounting for scrolling.
     pub fn icon_x(&self, index: usize) -> Option<i32> {
-        let start = self.width? - TRAY_END as f32 - self.right? + 12.;
-        let x = start + 30. * index as f32 - self.offset + 4.;
-        Some(x.round().clamp(0., (self.width? - 20.).max(0.)) as i32)
+        let start = self.width? - TRAY_END as f32 - self.right? + PADDING as f32;
+        let x = start + tray::icon_offset(index) - self.offset;
+        Some(
+            x.round()
+                .clamp(0., (self.width? - ICON_SIZE as f32).max(0.)) as i32,
+        )
     }
 
     /// Whether this bar currently belongs to the given output.
@@ -96,30 +104,23 @@ impl State {
         Task::done(Message::SetInputRegion {
             id,
             callback: RegionActionCB::new(move |region| {
-                if let Err(e) = region.add(x, INSET, w, HEIGHT as i32 - 2 * INSET) {
+                if let Err(e) = region.add(x, INSET, w, BOX_SIZE) {
                     eprintln!("Bar input region: {e:?}");
                 }
                 if left > 0
-                    && let Err(e) = region.add(INSET, INSET, left, HEIGHT as i32 - 2 * INSET)
+                    && let Err(e) = region.add(INSET, INSET, left, BOX_SIZE)
                 {
                     eprintln!("Workspace input region: {e:?}");
                 }
                 if right > 0
-                    && let Err(e) = region.add(
-                        width as i32 - TRAY_END - right,
-                        INSET,
-                        right,
-                        HEIGHT as i32 - 2 * INSET,
-                    )
+                    && let Err(e) =
+                        region.add(width as i32 - TRAY_END - right, INSET, right, BOX_SIZE)
                 {
                     eprintln!("Tray input region: {e:?}");
                 }
-                if let Err(e) = region.add(
-                    width as i32 - INSET - SESSION_WIDTH,
-                    INSET,
-                    SESSION_WIDTH,
-                    HEIGHT as i32 - 2 * INSET,
-                ) {
+                if let Err(e) =
+                    region.add(width as i32 - INSET - BOX_SIZE, INSET, BOX_SIZE, BOX_SIZE)
+                {
                     eprintln!("Session input region: {e:?}");
                 }
             }),
@@ -139,8 +140,7 @@ pub fn now() -> String {
 }
 
 fn format_clock(time: NaiveDateTime) -> String {
-    let weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-    let day = weekdays[time.weekday().num_days_from_monday() as usize];
+    let day = crate::calendar::WEEKDAYS[time.weekday().num_days_from_monday() as usize];
     format!("{day} {}", time.format("%d.%m.%Y | %H:%M"))
 }
 
@@ -166,11 +166,35 @@ pub fn clock() -> impl Stream<Item = String> {
 
 fn pill<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
-        .height(HEIGHT as f32 - 2. * INSET as f32)
+        .height(BOX_SIZE as f32)
         .align_y(Center)
-        .padding([0, 12])
-        .style(|_| container::background(color!(0x1e1e2e, 0.9)).border(border::rounded(10)))
+        .padding(PADDING as u16)
+        .style(|_| {
+            container::background(palette::PANEL.scale_alpha(0.9)).border(border::rounded(10))
+        })
         .into()
+}
+
+fn menu_button<'a>(
+    id: window::Id,
+    menu: Menu,
+    content: impl Into<Element<'a, Message>>,
+) -> iced::widget::Button<'a, Message> {
+    button(content)
+        .padding(PADDING as u16)
+        .height(BOX_SIZE as f32)
+        .style(|_, status| button::Style {
+            background: Some(
+                match status {
+                    button::Status::Hovered | button::Status::Pressed => palette::HOVER,
+                    _ => palette::PANEL.scale_alpha(0.9),
+                }
+                .into(),
+            ),
+            border: border::rounded(10),
+            ..Default::default()
+        })
+        .on_press(Message::OpenMenu(id, menu))
 }
 
 fn workspace_buttons(workspaces: &[niri_ipc::Workspace]) -> Element<'_, Message> {
@@ -179,16 +203,18 @@ fn workspace_buttons(workspaces: &[niri_ipc::Workspace]) -> Element<'_, Message>
         button(
             text(workspace.idx.to_string())
                 .size(14)
+                .line_height(iced::Pixels(18.))
                 .center()
                 .width(Fill),
         )
-        .padding([4, 3])
+        .padding(3)
+        .height(CONTENT_SIZE as f32)
         .width(if workspace.idx >= 100 { 36 } else { 28 })
         .style(move |theme, status| {
             let mut style = if active {
                 button::Style {
-                    background: Some(color!(0xb4befe).into()),
-                    text_color: color!(0x1e1e2e),
+                    background: Some(palette::SAGE.into()),
+                    text_color: palette::ON_SAGE,
                     ..Default::default()
                 }
             } else {
@@ -233,9 +259,16 @@ pub fn view<'a>(
         (!workspaces.is_empty()).then(|| workspace_buttons(workspaces)),
         Measurement::Left,
     );
-    let center = sensor(pill(text(clock).size(15)))
-        .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
-        .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
+    let center = sensor(menu_button(
+        id,
+        Menu::Calendar,
+        text(clock)
+            .size(15)
+            .height(CONTENT_SIZE as f32)
+            .align_y(Center),
+    ))
+    .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
+    .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
     let icons = (!items.is_empty()).then(|| {
         pill(
             scrollable(tray::view(id, items))
@@ -249,24 +282,10 @@ pub fn view<'a>(
     let icon = svg(svg::Handle::from_memory(
         include_bytes!("session.svg").as_slice(),
     ))
-    .width(20)
-    .height(20);
-    let session = button(container(icon).center(Fill))
-        .padding(0)
-        .width(SESSION_WIDTH as f32)
-        .height((HEIGHT as i32 - 2 * INSET) as f32)
-        .style(|_, status| button::Style {
-            background: Some(
-                match status {
-                    button::Status::Hovered | button::Status::Pressed => color!(0x45475a),
-                    _ => color!(0x1e1e2e, 0.9),
-                }
-                .into(),
-            ),
-            border: border::rounded(10),
-            ..Default::default()
-        })
-        .on_press(Message::OpenSession(id));
+    .width(ICON_SIZE as f32)
+    .height(ICON_SIZE as f32);
+    let session =
+        menu_button(id, Menu::Session, container(icon).center(Fill)).width(BOX_SIZE as f32);
     let right = row![container(tray).align_right(Fill).clip(true), session]
         .spacing(GAP as f32)
         .width(Fill);
@@ -312,17 +331,17 @@ mod tests {
     fn tray_anchor_uses_local_coordinates_and_scroll_offset() {
         let state = State {
             width: Some(1280.),
-            right: Some(82.),
+            right: Some(62.),
             offset: 0.,
             ..Default::default()
         };
-        assert_eq!(state.icon_x(0), Some(1162));
-        assert_eq!(state.icon_x(1), Some(1192));
+        assert_eq!(state.icon_x(0), Some(1184));
+        assert_eq!(state.icon_x(1), Some(1214));
         let scrolled = State {
             offset: 30.,
             ..state
         };
-        assert_eq!(scrolled.icon_x(1), Some(1162));
+        assert_eq!(scrolled.icon_x(1), Some(1184));
     }
 
     #[test]

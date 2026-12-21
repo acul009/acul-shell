@@ -1,10 +1,11 @@
 //! Session controls for the bar's power menu.
+use crate::palette;
 use std::io;
 use std::process::Command;
 
 use iced::keyboard::key::Named;
 use iced::widget::{button, column, container, row, text};
-use iced::{Element, Fill, Task, border, color};
+use iced::{Element, Fill, Task, border};
 
 /// System operations available from the session popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,8 +163,8 @@ impl State {
                         .style(move |theme, status| {
                             let mut style = button::subtle(theme, status);
                             if selected {
-                                style.background = Some(color!(0x313244).into());
-                                style.text_color = color!(0xb4befe);
+                                style.background = Some(palette::HOVER.into());
+                                style.text_color = palette::SAGE;
                             }
                             style.border = border::rounded(7);
                             style
@@ -172,13 +173,13 @@ impl State {
                 );
             }
             if let Some(error) = &self.error {
-                body = body.push(text(error).size(14).color(color!(0xf38ba8)));
+                body = body.push(text(error).size(14).color(palette::ERROR));
             }
         }
         container(body)
             .width(240)
             .padding(10)
-            .style(|_| container::background(color!(0x1e1e2e)).border(border::rounded(10)))
+            .style(|_| container::background(palette::PANEL).border(border::rounded(10)))
             .into()
     }
 }

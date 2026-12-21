@@ -1,0 +1,183 @@
+//! German month calendar for the clock popup.
+use chrono::{Datelike, Months, NaiveDate};
+use iced::keyboard::key::Named;
+use iced::widget::{button, column, container, row, text};
+use iced::{Center, Element, Fill, border};
+
+use crate::palette;
+
+const MONTHS: [&str; 12] = [
+    "Januar",
+    "Februar",
+    "März",
+    "April",
+    "Mai",
+    "Juni",
+    "Juli",
+    "August",
+    "September",
+    "Oktober",
+    "November",
+    "Dezember",
+];
+pub const WEEKDAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+
+/// The displayed month always starts on day one, even when opened on the 31st.
+pub struct State {
+    month: NaiveDate,
+    today: NaiveDate,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Message {
+    Previous,
+    Next,
+    Today,
+}
+
+pub fn key(key: Named) -> Option<Message> {
+    match key {
+        Named::ArrowLeft | Named::PageUp => Some(Message::Previous),
+        Named::ArrowRight | Named::PageDown => Some(Message::Next),
+        Named::Home => Some(Message::Today),
+        _ => None,
+    }
+}
+
+fn first(date: NaiveDate) -> NaiveDate {
+    date.with_day(1).expect("every month has a first day")
+}
+
+impl State {
+    pub fn new(today: NaiveDate) -> Self {
+        Self {
+            month: first(today),
+            today,
+        }
+    }
+
+    /// Follow midnight only when the user is viewing the current month.
+    pub fn refresh(&mut self, today: NaiveDate) {
+        if self.month == first(self.today) {
+            self.month = first(today);
+        }
+        self.today = today;
+    }
+
+    pub fn update(&mut self, message: Message) {
+        self.month = match message {
+            Message::Previous => self.month.checked_sub_months(Months::new(1)),
+            Message::Next => self.month.checked_add_months(Months::new(1)),
+            Message::Today => Some(first(self.today)),
+        }
+        .unwrap_or(self.month);
+    }
+
+    fn cell(&self, index: u32) -> Option<NaiveDate> {
+        let offset = self.month.weekday().num_days_from_monday();
+        self.month.with_day(index.checked_sub(offset)? + 1)
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let title = format!(
+            "{} {}",
+            MONTHS[self.month.month0() as usize],
+            self.month.year()
+        );
+        let header = row![
+            button(text("‹").size(21).center().width(Fill))
+                .width(32)
+                .padding(2)
+                .style(button::subtle)
+                .on_press(Message::Previous),
+            text(title).size(17).width(Fill).center(),
+            button(text("›").size(21).center().width(Fill))
+                .width(32)
+                .padding(2)
+                .style(button::subtle)
+                .on_press(Message::Next),
+        ]
+        .align_y(Center);
+        let labels = row(WEEKDAYS.iter().map(|day| {
+            text(*day)
+                .size(13)
+                .color(palette::MUTED)
+                .width(Fill)
+                .center()
+                .into()
+        }));
+        let mut weeks = column![].spacing(2);
+        for week in 0..6 {
+            if week > 0 && self.cell(week * 7).is_none() {
+                break;
+            }
+            weeks = weeks.push(row((0..7).map(|day| {
+                let date = self.cell(week * 7 + day);
+                let label = date.map(|date| date.day().to_string()).unwrap_or_default();
+                let mut cell = container(text(label).size(14)).center(32);
+                if date == Some(self.today) {
+                    cell = cell.style(|_| {
+                        container::background(palette::SAGE)
+                            .color(palette::ON_SAGE)
+                            .border(border::rounded(9))
+                    });
+                }
+                container(cell).center_x(Fill).into()
+            })));
+        }
+        let today = button(text("Heute").size(14).width(Fill).center())
+            .width(Fill)
+            .style(button::subtle)
+            .on_press(Message::Today);
+        container(column![header, labels, weeks, today].spacing(10))
+            .padding(12)
+            .width(304)
+            .style(|_| container::background(palette::PANEL).border(border::rounded(10)))
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Message, NaiveDate, State, WEEKDAYS};
+
+    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    }
+
+    #[test]
+    fn weeks_start_on_monday_and_end_on_sunday() {
+        assert_eq!(WEEKDAYS, ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]);
+        let june = State::new(date(2026, 6, 1));
+        assert_eq!(june.cell(0), Some(date(2026, 6, 1)));
+        let march = State::new(date(2026, 3, 1));
+        assert_eq!(march.cell(5), None);
+        assert_eq!(march.cell(6), Some(date(2026, 3, 1)));
+        assert_eq!(march.cell(36), Some(date(2026, 3, 31)));
+        assert_eq!(march.cell(37), None);
+    }
+
+    #[test]
+    fn browsing_from_the_31st_handles_leap_days_and_year_changes() {
+        let mut state = State::new(date(2023, 12, 31));
+        state.update(Message::Next);
+        assert_eq!(state.month, date(2024, 1, 1));
+        state.update(Message::Next);
+        assert_eq!(state.cell(31), Some(date(2024, 2, 29)));
+        assert_eq!(state.cell(32), None);
+        state.update(Message::Today);
+        assert_eq!(state.month, date(2023, 12, 1));
+    }
+
+    #[test]
+    fn midnight_follows_today_without_interrupting_browsing() {
+        let mut state = State::new(date(2026, 12, 31));
+        state.refresh(date(2027, 1, 1));
+        assert_eq!(state.month, date(2027, 1, 1));
+        state.update(Message::Previous);
+        state.refresh(date(2027, 2, 1));
+        assert_eq!(state.month, date(2026, 12, 1));
+        state.update(Message::Today);
+        assert_eq!(state.month, date(2027, 2, 1));
+    }
+}

@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod bar;
+mod calendar;
 mod ipc;
 mod launcher;
+mod palette;
 mod session;
 mod tray;
 mod workspaces;
@@ -13,7 +15,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use iced::widget::{container, mouse_area, opaque, pin, responsive, space, stack};
-use iced::{Color, Element, Subscription, Task, Theme, theme, window};
+use iced::{Color, Element, Subscription, Task, theme, window};
 use iced::{event, keyboard};
 use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer, LayerSize};
 use iced_exwlshell::reexport::{NewLayerShellSettings, OutputOption};
@@ -55,10 +57,10 @@ fn run() -> Result<(), Error> {
         Shell::update,
         Shell::view,
     )
-    .theme(Theme::Dark)
+    .theme(palette::theme())
     .style(|_, _| theme::Style {
         background_color: Color::TRANSPARENT,
-        text_color: iced::color!(0xcdd6f4),
+        text_color: palette::TEXT,
     })
     .subscription(move |shell| shell.subscription(listener.clone()))
     .wl_settings(ExWlSettings {
@@ -99,7 +101,15 @@ struct Popup {
     content: Content,
 }
 
+#[derive(Debug, Clone)]
+enum Menu {
+    Tray(String),
+    Session,
+    Calendar,
+}
+
 enum Content {
+    Calendar(calendar::State),
     Tray(menu::State),
     Session(session::State),
 }
@@ -171,8 +181,8 @@ enum Message {
     Measured(window::Id, bar::Measurement),
     Tray(Option<Arc<Client>>, Vec<tray::Item>),
     Activate(ActivateRequest),
-    OpenMenu(window::Id, String),
-    OpenSession(window::Id),
+    OpenMenu(window::Id, Menu),
+    Calendar(window::Id, calendar::Message),
     Session(window::Id, session::Message),
     ClosePopup(window::Id),
     Menu(window::Id, menu::Message),
@@ -210,23 +220,27 @@ impl Shell {
                 _ => None,
             }),
             self.menu.as_ref().map_or_else(Subscription::none, |menu| {
-                let id = menu.id;
-                let session = matches!(menu.content, Content::Session(_));
-                event::listen_with(|event, _, source| match event {
+                let keys = event::listen_with(|event, _, source| match event {
                     iced::Event::Keyboard(keyboard::Event::KeyPressed {
                         key: keyboard::Key::Named(key),
                         ..
                     }) => Some((source, key)),
                     _ => None,
                 })
-                .with((id, session))
-                .filter_map(|((id, session), (source, key))| {
-                    (source == id).then_some(if session {
-                        Message::Session(id, session::Message::Key(key))
-                    } else {
-                        Message::Menu(id, menu::Message::Key(key))
-                    })
-                })
+                .with(menu.id)
+                .filter_map(|(id, (source, key))| (id == source).then_some((id, key)));
+                match menu.content {
+                    Content::Session(_) => {
+                        keys.map(|(id, key)| Message::Session(id, session::Message::Key(key)))
+                    }
+                    Content::Tray(_) => {
+                        keys.map(|(id, key)| Message::Menu(id, menu::Message::Key(key)))
+                    }
+                    Content::Calendar(_) => keys.filter_map(|(id, key)| match key {
+                        keyboard::key::Named::Escape => Some(Message::ClosePopup(id)),
+                        _ => calendar::key(key).map(|message| Message::Calendar(id, message)),
+                    }),
+                }
             }),
             Subscription::run(bar::clock).map(Message::Clock),
             self.events.listen().filter_map(|event| match event {
@@ -248,7 +262,7 @@ impl Shell {
         ])
     }
 
-    fn open_menu(&mut self, parent: window::Id, address: Option<String>) -> Task<Message> {
+    fn open_menu(&mut self, parent: window::Id, request: Menu) -> Task<Message> {
         if self.launcher.is_some() || self.resolving.is_some() {
             return Task::none();
         }
@@ -264,23 +278,28 @@ impl Shell {
             return Task::none();
         };
         let id = window::Id::unique();
-        let (content, notify) = if let Some(address) = address {
-            let Some(client) = self.tray.clone() else {
-                return Task::none();
-            };
-            let Some(item) = self.items.iter().find(|item| item.address == address) else {
-                return Task::none();
-            };
-            let Some(path) = item.path.clone() else {
-                return Task::none();
-            };
-            let state = menu::State::new(address, path, item.menu.clone());
-            let notify = state
-                .start(client)
-                .map(move |message| Message::Menu(id, message));
-            (Content::Tray(state), notify)
-        } else {
-            (Content::Session(session::State::default()), Task::none())
+        let (content, notify) = match request {
+            Menu::Tray(address) => {
+                let Some(client) = self.tray.clone() else {
+                    return Task::none();
+                };
+                let Some(item) = self.items.iter().find(|item| item.address == address) else {
+                    return Task::none();
+                };
+                let Some(path) = item.path.clone() else {
+                    return Task::none();
+                };
+                let state = menu::State::new(address, path, item.menu.clone());
+                let notify = state
+                    .start(client)
+                    .map(move |message| Message::Menu(id, message));
+                (Content::Tray(state), notify)
+            }
+            Menu::Calendar => (
+                Content::Calendar(calendar::State::new(chrono::Local::now().date_naive())),
+                Task::none(),
+            ),
+            Menu::Session => (Content::Session(session::State::default()), Task::none()),
         };
         self.menu = Some(Popup {
             id,
@@ -432,7 +451,15 @@ impl Shell {
                     return tray::activate(client, request);
                 }
             }
-            Message::OpenSession(parent) => return self.open_menu(parent, None),
+            Message::Calendar(id, message) => {
+                if let Some(Popup {
+                    content: Content::Calendar(state),
+                    ..
+                }) = self.menu.as_mut().filter(|popup| popup.id == id)
+                {
+                    state.update(message);
+                }
+            }
             Message::Session(id, message) => {
                 if let Some(Popup {
                     content: Content::Session(state),
@@ -451,7 +478,7 @@ impl Shell {
                         .map(move |message| Message::Session(id, message));
                 }
             }
-            Message::OpenMenu(parent, address) => return self.open_menu(parent, Some(address)),
+            Message::OpenMenu(parent, request) => return self.open_menu(parent, request),
             Message::ClosePopup(id) | Message::Menu(id, menu::Message::Close) => {
                 if self.menu.as_ref().is_some_and(|menu| menu.id == id) {
                     return self.close_menu();
@@ -469,7 +496,16 @@ impl Shell {
                         .map(move |message| Message::Menu(id, message));
                 }
             }
-            Message::Clock(clock) => self.clock = clock,
+            Message::Clock(clock) => {
+                self.clock = clock;
+                if let Some(Popup {
+                    content: Content::Calendar(state),
+                    ..
+                }) = self.menu.as_mut()
+                {
+                    state.refresh(chrono::Local::now().date_naive());
+                }
+            }
             Message::Opened(id) => {
                 if self.cancelled.remove(&id) {
                     return window::close(id);
@@ -575,6 +611,16 @@ impl Shell {
         if let Some(popup) = self.menu.as_ref().filter(|menu| menu.id == id) {
             let menu = match &popup.content {
                 Content::Tray(menu) => menu,
+                Content::Calendar(state) => {
+                    let panel = container(opaque(
+                        state
+                            .view()
+                            .map(move |message| Message::Calendar(id, message)),
+                    ))
+                    .padding(iced::Padding::new(4.).top(bar::HEIGHT as f32))
+                    .center_x(iced::Fill);
+                    return stack![backdrop(Message::ClosePopup(id)), panel].into();
+                }
                 Content::Session(state) => {
                     let panel = container(opaque(
                         state
@@ -760,10 +806,27 @@ mod tests {
     }
 
     #[test]
+    fn calendar_opens_on_its_bar_and_closes_on_outside_click() {
+        let mut shell = with_output();
+        let parent = *shell.bars.keys().next().expect("bar");
+        let _ = shell.update(Message::OpenMenu(parent, Menu::Calendar));
+        let popup = shell.menu.as_ref().expect("calendar");
+        assert_eq!(popup.parent, parent);
+        assert!(matches!(popup.content, Content::Calendar(_)));
+        let id = popup.id;
+        let _ = shell.update(Message::Opened(id));
+        let _ = shell.update(Message::Calendar(id, calendar::Message::Next));
+        let _ = shell.view(id);
+        let _ = shell.update(Message::ClosePopup(id));
+        assert!(shell.menu.is_none());
+        assert!(shell.bars.contains_key(&parent));
+    }
+
+    #[test]
     fn session_menu_works_without_a_tray_and_ignores_stale_replies() {
         let mut shell = with_output();
         let parent = *shell.bars.keys().next().expect("bar");
-        let _ = shell.update(Message::OpenSession(parent));
+        let _ = shell.update(Message::OpenMenu(parent, Menu::Session));
         let id = shell.menu.as_ref().expect("session menu").id;
         let _ = shell.update(Message::Opened(id));
         let _ = shell.update(Message::Tray(None, Vec::new()));

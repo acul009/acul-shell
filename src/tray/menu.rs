@@ -1,10 +1,11 @@
 //! A single popup navigates the levels of one live DBusMenu.
+use crate::palette;
 use std::sync::Arc;
 use std::time::Duration;
 
 use iced::keyboard::key::Named;
 use iced::widget::{button, column, container, operation, row, rule, scrollable, text};
-use iced::{Center, Element, Fill, Task, border, color};
+use iced::{Center, Element, Fill, Task, border};
 use system_tray::client::{ActivateRequest, Client};
 use system_tray::menu::{MenuItem, MenuType, ToggleState, ToggleType, TrayMenu};
 
@@ -42,12 +43,12 @@ fn enabled(item: &MenuItem) -> bool {
 
 fn row_style(selected: bool, status: button::Status) -> button::Style {
     let (background, text_color) = match status {
-        button::Status::Disabled => (None, color!(0x9399b2)),
-        _ if selected => (Some(color!(0xb4befe).into()), color!(0x1e1e2e)),
+        button::Status::Disabled => (None, palette::MUTED),
+        _ if selected => (Some(palette::SAGE.into()), palette::ON_SAGE),
         button::Status::Hovered | button::Status::Pressed => {
-            (Some(color!(0x45475a).into()), color!(0xcdd6f4))
+            (Some(palette::HOVER.into()), palette::TEXT)
         }
-        button::Status::Active => (None, color!(0xcdd6f4)),
+        button::Status::Active => (None, palette::TEXT),
     };
     button::Style {
         background,
@@ -358,9 +359,7 @@ impl State {
             .padding(PADDING)
             .width(Fill)
             .height(Fill)
-            .style(|_| {
-                container::background(iced::color!(0x1e1e2e)).border(iced::border::rounded(10))
-            })
+            .style(|_| container::background(palette::PANEL).border(iced::border::rounded(10)))
             .into()
     }
 }
