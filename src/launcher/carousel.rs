@@ -111,25 +111,7 @@ pub(super) fn view(state: &State, position: usize) -> Element<'_, Message> {
             let selected = slot == position;
             let target = button(icon)
                 .padding(10. * scale)
-                .style(move |theme: &iced::Theme, status| {
-                    let hovered =
-                        matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: if selected {
-                            Some(theme.extended_palette().primary.weak.color.into())
-                        } else {
-                            hovered.then_some(palette::HOVER.into())
-                        },
-                        border: if selected {
-                            border::rounded(16).color(theme.palette().primary).width(2)
-                        } else if hovered {
-                            border::rounded(16).color(palette::EDGE).width(1)
-                        } else {
-                            border::rounded(16)
-                        },
-                        ..Default::default()
-                    }
-                })
+                .style(tile_style(selected))
                 .on_press_maybe((!state.launching).then_some(Message::Launch(index)));
             let half = (side + 20. * scale) / 2.;
             let x = size.width / 2. + distance * pitch - half;
@@ -137,17 +119,80 @@ pub(super) fn view(state: &State, position: usize) -> Element<'_, Message> {
         }
         mouse_area(icons).on_scroll(Message::Wheel).into()
     });
+    layout(
+        strip.into(),
+        &entry.name,
+        &entry.generic_name,
+        format!("{} / {}", position + 1, state.visible.len()),
+    )
+}
+
+fn tile_style(selected: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            text_color: theme.extended_palette().primary.weak.text,
+            background: if selected {
+                Some(theme.extended_palette().primary.weak.color.into())
+            } else {
+                hovered.then_some(palette::HOVER.into())
+            },
+            border: if selected {
+                border::rounded(16).color(theme.palette().primary).width(2)
+            } else if hovered {
+                border::rounded(16).color(palette::EDGE).width(1)
+            } else {
+                border::rounded(16)
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub(super) fn calculation<'a>(query: &'a str, result: &'a str) -> Element<'a, Message> {
+    let strip = responsive(move |size| {
+        let width = (result.len() as f32 * 36. + 48.)
+            .clamp(132., 760.)
+            .min(size.width);
+        let font_size = ((width - 32.) / (result.len() as f32 * 0.68)).clamp(20., 52.);
+        let answer = text(result)
+            .size(font_size)
+            .width(Fill)
+            .align_x(Center)
+            .wrapping(text::Wrapping::Glyph);
+        let tile = button(container(scrollable(answer).width(Fill)).center(Fill))
+            .padding(12)
+            .width(width)
+            .height(132)
+            .style(tile_style(true))
+            .on_press(Message::Copy(result.to_owned()));
+        container(tile).center(Fill).into()
+    });
+    layout(
+        strip.into(),
+        query,
+        "Calculator",
+        "Click to copy · Enter to copy and close".into(),
+    )
+}
+
+fn layout<'a>(
+    strip: Element<'a, Message>,
+    title: &'a str,
+    subtitle: &'a str,
+    footer: String,
+) -> Element<'a, Message> {
     let mut labels = column![
-        text(&entry.name)
+        text(title)
             .size(28)
             .width(Fill)
             .align_x(Center)
             .wrapping(text::Wrapping::WordOrGlyph),
     ]
     .spacing(6);
-    if !entry.generic_name.is_empty() {
+    if !subtitle.is_empty() {
         labels = labels.push(
-            text(&entry.generic_name)
+            text(subtitle)
                 .size(16)
                 .width(Fill)
                 .align_x(Center)
@@ -157,9 +202,7 @@ pub(super) fn view(state: &State, position: usize) -> Element<'_, Message> {
     let content = column![
         container(strip).width(Fill).height(160),
         scrollable(labels).width(Fill).height(72),
-        text(format!("{} / {}", position + 1, state.visible.len()))
-            .size(13)
-            .color(palette::MUTED),
+        text(footer).size(13).color(palette::MUTED),
     ]
     .align_x(Center)
     .spacing(14);

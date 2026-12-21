@@ -10,9 +10,7 @@ mod stars;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::widget::{
-    button, column, container, image, operation, scrollable, stack, svg, text, text_input,
-};
+use iced::widget::{column, container, image, operation, stack, svg, text, text_input};
 use iced::{Element, Fill, Task, border, mouse};
 
 use crate::palette;
@@ -289,31 +287,7 @@ impl State {
             .on_submit(Message::Submit);
         let mut body = column![search].spacing(16);
         if let Some(result) = &self.calculation {
-            body = body.push(scrollable(
-                button(
-                    column![
-                        text(&self.query)
-                            .size(23)
-                            .color(palette::MUTED)
-                            .wrapping(text::Wrapping::WordOrGlyph),
-                        text(format!("= {result}"))
-                            .size(52)
-                            .wrapping(text::Wrapping::WordOrGlyph)
-                            .style(|theme: &iced::Theme| text::Style {
-                                color: Some(theme.palette().primary)
-                            }),
-                        text("Click to copy · Enter to copy and close")
-                            .size(14)
-                            .color(palette::MUTED),
-                    ]
-                    .spacing(8)
-                    .width(Fill),
-                )
-                .padding(18)
-                .width(Fill)
-                .style(button::subtle)
-                .on_press(Message::Copy(result.clone())),
-            ));
+            body = body.push(carousel::calculation(&self.query, result));
         } else if let Some(error) = &self.error {
             body = body.push(text(error).size(14).color(palette::ERROR));
         } else if self.loading {
@@ -340,7 +314,7 @@ impl State {
         .max_width(850)
         .max_height(456)
         .style(|theme| {
-            container::background(palette::PANEL.scale_alpha(0.70)).border(
+            container::background(palette::PANEL.scale_alpha(0.85)).border(
                 border::rounded(18)
                     .width(1)
                     .color(theme.palette().primary.scale_alpha(0.26)),
