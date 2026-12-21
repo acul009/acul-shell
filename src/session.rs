@@ -64,7 +64,10 @@ impl Action {
                 };
             }
         };
-        let output = Command::new(program).arg(argument).output()?;
+        let mut command = Command::new(program);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        crate::allocator::prepare_child(&mut command);
+        let output = command.arg(argument).output()?;
         if output.status.success() {
             Ok(())
         } else {

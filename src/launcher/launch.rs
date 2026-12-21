@@ -39,6 +39,8 @@ pub fn spawn(entry: &Entry) -> Result<(), Error> {
         Command::new(program)
     };
     command.args(arguments);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    crate::allocator::prepare_child(&mut command);
     if let Some(directory) = &entry.directory {
         command.current_dir(directory);
     }

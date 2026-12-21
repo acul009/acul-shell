@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod allocator;
 mod background;
 mod bar;
 mod calendar;
@@ -57,6 +59,8 @@ fn run() -> Result<(), Error> {
     if let Some(command) = ipc::Cli::parse().command {
         return command.send().map_err(Error::Command);
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    allocator::configure();
     let (_guard, listener) = ipc::bind().map_err(Error::Bind)?;
     let (shell_broadcast, events) = shell::channel();
     iced_exwlshell::daemon(
