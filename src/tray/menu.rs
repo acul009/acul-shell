@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use iced::keyboard::key::Named;
 use iced::widget::{button, column, container, operation, row, rule, scrollable, text};
-use iced::window::Id;
 use iced::{Center, Element, Fill, Task, border, color};
 use system_tray::client::{ActivateRequest, Client};
 use system_tray::menu::{MenuItem, MenuType, ToggleState, ToggleType, TrayMenu};
@@ -15,9 +14,8 @@ const SEPARATOR: f32 = 9.0;
 const PADDING: f32 = 8.0;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Navigation and activation state for one popup and its live menu tree.
 pub struct State {
-    pub id: Id,
-    pub parent: Id,
     pub address: String,
     pub path: String,
     menu: Option<Arc<TrayMenu>>,
@@ -28,12 +26,14 @@ pub struct State {
     status: Option<&'static str>,
 }
 
+/// Popup input and replies from the tray application.
 #[derive(Debug, Clone)]
 pub enum Message {
     Key(Named),
     Choose(u64, i32),
     Shown(u64, bool),
     Activated(bool),
+    Close,
 }
 
 fn enabled(item: &MenuItem) -> bool {
@@ -85,16 +85,9 @@ fn level<'a>(menu: Option<&'a TrayMenu>, path: &[i32]) -> (&'a [MenuItem], usize
 }
 
 impl State {
-    pub fn new(
-        id: Id,
-        parent: Id,
-        address: String,
-        path: String,
-        menu: Option<Arc<TrayMenu>>,
-    ) -> Self {
+    /// Start at the root of the latest available menu.
+    pub fn new(address: String, path: String, menu: Option<Arc<TrayMenu>>) -> Self {
         let mut state = Self {
-            id,
-            parent,
             address,
             path,
             menu: None,
@@ -108,6 +101,7 @@ impl State {
         state
     }
 
+    /// Keep the valid part of the navigation path across tree revisions.
     pub fn refresh(&mut self, menu: Option<Arc<TrayMenu>>) {
         match (&self.menu, &menu) {
             (Some(old), Some(new)) if Arc::ptr_eq(old, new) => return,
@@ -131,8 +125,9 @@ impl State {
         level(self.menu.as_deref(), &self.branch).0
     }
 
-    pub fn start(&self, client: Arc<Client>) -> Task<crate::Message> {
-        let (id, generation) = (self.id, self.generation);
+    /// Notify the application before displaying the current submenu.
+    pub fn start(&self, client: Arc<Client>) -> Task<Message> {
+        let generation = self.generation;
         let address = self.address.clone();
         let path = self.path.clone();
         let parent = self.branch.last().copied().unwrap_or(0);
@@ -147,7 +142,7 @@ impl State {
                     Ok(Ok(_))
                 )
             },
-            move |ok| crate::Message::Menu(id, Message::Shown(generation, ok)),
+            move |ok| Message::Shown(generation, ok),
         )
     }
 
@@ -173,7 +168,7 @@ impl State {
         };
     }
 
-    fn reveal(&self) -> Task<crate::Message> {
+    fn reveal(&self) -> Task<Message> {
         let y: f32 = self
             .items()
             .iter()
@@ -207,13 +202,15 @@ impl State {
         }
     }
 
-    pub fn update(&mut self, message: Message, client: Arc<Client>) -> Task<crate::Message> {
+    /// Resolve keyboard and pointer selections against the current revision.
+    pub fn update(&mut self, message: Message, client: Arc<Client>) -> Task<Message> {
         let target = match message {
-            Message::Key(Named::Escape) => return Task::done(crate::Message::CloseMenu(self.id)),
+            Message::Close => return Task::none(),
+            Message::Key(Named::Escape) => return Task::done(Message::Close),
             Message::Activated(ok) => {
                 self.busy = false;
                 if ok {
-                    return Task::done(crate::Message::CloseMenu(self.id));
+                    return Task::done(Message::Close);
                 }
                 self.status = Some("Action unavailable");
                 return Task::none();
@@ -260,7 +257,6 @@ impl State {
         }
         self.busy = true;
         self.status = None;
-        let popup = self.id;
         let request = ActivateRequest::MenuItem {
             address: self.address.clone(),
             menu_path: self.path.clone(),
@@ -273,10 +269,11 @@ impl State {
                     Ok(Ok(()))
                 )
             },
-            move |ok| crate::Message::Menu(popup, Message::Activated(ok)),
+            Message::Activated,
         )
     }
 
+    /// Requested popup height including navigation and status rows.
     pub fn height(&self) -> u32 {
         let rows: f32 = self
             .items()
@@ -294,7 +291,8 @@ impl State {
         height.min(360.) as u32
     }
 
-    pub fn view(&self) -> Element<'_, crate::Message> {
+    /// Render the current level with disabled actions and selection highlighting.
+    pub fn view(&self) -> Element<'_, Message> {
         let mut panel = column![];
         if !self.branch.is_empty() {
             panel = panel.push(
@@ -302,17 +300,15 @@ impl State {
                     .width(Fill)
                     .height(ROW)
                     .style(|_, status| row_style(false, status))
-                    .on_press(crate::Message::Menu(
-                        self.id,
-                        Message::Key(Named::ArrowLeft),
-                    )),
+                    .on_press(Message::Key(Named::ArrowLeft)),
             );
         }
         if let Some(status) = self.status {
             panel = panel.push(text(status).size(14).height(ROW).align_y(Center));
         }
         let mut rows = column![];
-        if self.status.is_none() && !self.items().iter().any(|item| item.visible) {
+        let items = self.items();
+        if self.status.is_none() && !items.iter().any(|item| item.visible) {
             rows = rows.push(
                 text(if self.menu.is_none() {
                     "Loading…"
@@ -324,7 +320,7 @@ impl State {
                 .align_y(Center),
             );
         }
-        for item in self.items().iter().filter(|item| item.visible) {
+        for item in items.iter().filter(|item| item.visible) {
             if matches!(item.menu_type, MenuType::Separator) {
                 rows = rows.push(rule::horizontal(SEPARATOR));
                 continue;
@@ -354,10 +350,7 @@ impl State {
                 .padding([6, 8])
                 .clip(true);
             if enabled(item) && !self.busy {
-                action = action.on_press(crate::Message::Menu(
-                    self.id,
-                    Message::Choose(self.generation, item.id),
-                ));
+                action = action.on_press(Message::Choose(self.generation, item.id));
             }
             rows = rows.push(action);
         }
@@ -374,7 +367,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Id, MenuItem, MenuType, State, TrayMenu};
+    use super::{Arc, MenuItem, MenuType, State, TrayMenu};
 
     fn item(id: i32) -> MenuItem {
         MenuItem {
@@ -390,13 +383,7 @@ mod tests {
     }
 
     fn state(menu: Arc<TrayMenu>) -> State {
-        State::new(
-            Id::unique(),
-            Id::unique(),
-            "app".into(),
-            "/menu".into(),
-            Some(menu),
-        )
+        State::new("app".into(), "/menu".into(), Some(menu))
     }
 
     #[test]

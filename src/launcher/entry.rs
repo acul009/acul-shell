@@ -16,8 +16,8 @@ pub struct Entry {
     pub keywords: Vec<String>,
     /// Absolute icon path or installed icon name.
     pub icon: Option<String>,
-    /// Program followed by arguments, ready for `Command`, without a shell.
-    pub command: Vec<String>,
+    program: String,
+    arguments: Vec<String>,
     /// Optional application working directory.
     pub directory: Option<PathBuf>,
     /// Whether the application requires a terminal emulator.
@@ -65,6 +65,11 @@ pub enum Error {
 }
 
 impl Entry {
+    /// The parser guarantees a nonempty executable and preserves argument boundaries.
+    pub fn command(&self) -> (&str, &[String]) {
+        (&self.program, &self.arguments)
+    }
+
     /// Parses the main Desktop Entry group; hidden and non-application entries mask lower-priority files.
     pub fn parse(
         id: String,
@@ -105,19 +110,20 @@ impl Entry {
             .map(|value| unescape(value))
             .transpose()?;
         let exec = values.get("Exec").ok_or(Error::Missing("Exec"))?;
-        let tokens = tokenize(&unescape(exec)?)?;
-        if tokens.first().is_none_or(|program| {
-            program.is_empty() || program.contains('=') || program.replace("%%", "").contains('%')
-        }) {
+        let mut tokens = tokenize(&unescape(exec)?)?.into_iter();
+        let program = tokens.next().ok_or(Error::Program)?;
+        // Only a literal percent escape is valid in the executable.
+        if program.is_empty() || program.contains('=') || program.replace("%%", "").contains('%') {
             return Err(Error::Program);
         }
-        let mut command = Vec::new();
+        let program = program.replace("%%", "%");
+        let mut arguments = Vec::new();
         let mut files = 0;
         for token in tokens {
             if token == "%i" {
                 if let Some(icon) = &icon {
-                    command.push("--icon".to_owned());
-                    command.push(icon.clone());
+                    arguments.push("--icon".to_owned());
+                    arguments.push(icon.clone());
                 }
                 continue;
             }
@@ -145,16 +151,10 @@ impl Entry {
                     code => return Err(Error::Field(code)),
                 }
             }
-            command.push(expanded);
+            arguments.push(expanded);
         }
         if files > 1 {
             return Err(Error::MultipleFiles);
-        }
-        if command
-            .first()
-            .is_none_or(|program| program.is_empty() || program.contains('='))
-        {
-            return Err(Error::Program);
         }
 
         Ok(Some(Self {
@@ -163,7 +163,8 @@ impl Entry {
             generic_name,
             keywords,
             icon,
-            command,
+            program,
+            arguments,
             directory: values
                 .get("Path")
                 .filter(|value| !value.is_empty())
@@ -325,10 +326,8 @@ mod tests {
         let entry = parse("Exec=\"/opt/Example App/bin/run\" \"two words\" \"\" 'literal'\n")
             .unwrap()
             .unwrap();
-        assert_eq!(
-            entry.command,
-            ["/opt/Example App/bin/run", "two words", "", "'literal'"]
-        );
+        assert_eq!(entry.program, "/opt/Example App/bin/run");
+        assert_eq!(entry.arguments, ["two words", "", "'literal'"]);
     }
 
     #[test]
@@ -337,9 +336,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            entry.command,
+            entry.arguments,
             [
-                "app",
                 "Example App",
                 "/apps/example.desktop",
                 "--icon",
@@ -347,7 +345,13 @@ mod tests {
                 "%"
             ]
         );
-        assert_eq!(parse("Exec=app %i %f").unwrap().unwrap().command, ["app"]);
+        assert!(
+            parse("Exec=app %i %f")
+                .unwrap()
+                .unwrap()
+                .arguments
+                .is_empty()
+        );
     }
 
     #[test]
@@ -356,9 +360,18 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            entry.command,
-            ["app", r"a\b", "say \"hi\"", "$HOME", "`literal`"]
+            entry.arguments,
+            [r"a\b", "say \"hi\"", "$HOME", "`literal`"]
         );
+    }
+
+    #[test]
+    fn executable_percent_escapes_are_literal() {
+        let entry = parse("Exec=run%%app %% %c").unwrap().unwrap();
+        let (program, arguments) = entry.command();
+        assert_eq!(program, "run%app");
+        assert_eq!(arguments, ["%", "Example App"]);
+        assert_eq!(parse("Exec=run%%%app").unwrap_err(), Error::Program);
     }
 
     #[test]
@@ -384,7 +397,8 @@ mod tests {
         let entry = parse("Exec=main\n[Desktop Action New]\nExec=other\nName=Other\n")
             .unwrap()
             .unwrap();
-        assert_eq!(entry.command, ["main"]);
+        assert_eq!(entry.program, "main");
+        assert!(entry.arguments.is_empty());
         assert_eq!(entry.name, "Example App");
     }
 
@@ -449,6 +463,6 @@ mod tests {
         let entry = parse("Exec=app \"$(touch /tmp/never)\" \";\" \"|\"")
             .unwrap()
             .unwrap();
-        assert_eq!(entry.command, ["app", "$(touch /tmp/never)", ";", "|"]);
+        assert_eq!(entry.arguments, ["$(touch /tmp/never)", ";", "|"]);
     }
 }

@@ -81,15 +81,21 @@ struct Shell {
     events: shell::ShellReceiver,
     bars: HashMap<window::Id, bar::State>,
     clock: String,
-    workspaces: Vec<niri_ipc::Workspace>,
+    workspaces: workspaces::Snapshot,
     tray: Option<Arc<Client>>,
     items: Vec<tray::Item>,
-    menu: Option<menu::State>,
-    pending_menu: Option<window::Id>,
+    menu: Option<Popup>,
     cancelled: HashSet<window::Id>,
     resolving: Option<window::Id>,
     launcher: Option<Launcher>,
     apps: launcher::State,
+}
+
+struct Popup {
+    id: window::Id,
+    parent: window::Id,
+    opened: bool,
+    content: menu::State,
 }
 
 struct Launcher {
@@ -109,7 +115,21 @@ fn overlay(id: window::Id, output: String, namespace: &str) -> Task<Message> {
         namespace: Some(namespace.into()),
         ..Default::default()
     };
-    Task::done(Message::NewLayerShell { settings, id })
+    Task::batch([
+        Task::done(Message::NewLayerShell { settings, id }),
+        Task::perform(
+            async { tokio::time::sleep(Duration::from_secs(2)).await },
+            move |_| Message::OverlayTimeout(id),
+        ),
+    ])
+}
+
+fn backdrop(close: Message) -> Element<'static, Message> {
+    mouse_area(space().width(iced::Fill).height(iced::Fill))
+        .on_press(close.clone())
+        .on_right_press(close.clone())
+        .on_middle_press(close)
+        .into()
 }
 
 async fn focused_output() -> Option<String> {
@@ -128,19 +148,14 @@ async fn focused_output() -> Option<String> {
 #[to_exwlshell_message]
 #[derive(Debug, Clone)]
 enum Message {
-    Quit,
-    Show,
-    Hide,
-    Toggle,
+    Command(ipc::Command),
     Target(window::Id, Option<String>),
     CatalogLoaded(launcher::Scan),
     Launcher(window::Id, launcher::Message),
-    LauncherTimeout(window::Id),
-    CloseLauncher(window::Id),
+    OverlayTimeout(window::Id),
     Unfocused(window::Id),
-    Workspaces(Vec<niri_ipc::Workspace>),
+    Workspaces(workspaces::Snapshot),
     Focus(u64),
-    FocusRequested,
     Clock(String),
     Opened(window::Id),
     Closed(window::Id),
@@ -151,9 +166,7 @@ enum Message {
     Tray(Option<Arc<Client>>, Vec<tray::Item>),
     Activate(ActivateRequest),
     OpenMenu(window::Id, String),
-    MenuTimeout(window::Id),
     Menu(window::Id, menu::Message),
-    CloseMenu(window::Id),
     Done,
 }
 
@@ -164,28 +177,27 @@ impl Shell {
             tray: None,
             items: Vec::new(),
             menu: None,
-            pending_menu: None,
             cancelled: HashSet::new(),
             resolving: None,
             launcher: None,
             apps: launcher::State::default(),
             bars: HashMap::new(),
-            workspaces: Vec::new(),
+            workspaces: workspaces::Snapshot::default(),
             clock: bar::now(),
         }
     }
 
     fn subscription(&self, listener: ipc::Listener) -> Subscription<Message> {
         Subscription::batch([
-            Subscription::run_with(listener, ipc::listen),
-            Subscription::run(workspaces::listen),
+            Subscription::run_with(listener, ipc::listen).map(Message::Command),
+            Subscription::run(workspaces::listen).map(Message::Workspaces),
             Subscription::run(tray::listen),
             event::listen_with(|event, _, source| match event {
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(source)),
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
                     ..
-                }) => Some(Message::CloseLauncher(source)),
+                }) => Some(Message::Launcher(source, launcher::Message::Close)),
                 _ => None,
             }),
             self.menu.as_ref().map_or_else(Subscription::none, |menu| {
@@ -229,6 +241,15 @@ impl Shell {
         if self.menu.is_some() {
             return self.close_menu();
         }
+        let Some(output) = self
+            .bars
+            .get(&parent)
+            .and_then(|bar| bar.output.as_ref())
+            .and_then(|output| output.name.clone())
+        else {
+            return Task::none();
+        };
+        let id = window::Id::unique();
         let Some(client) = self.tray.clone() else {
             return Task::none();
         };
@@ -238,37 +259,26 @@ impl Shell {
         let Some(path) = item.path.clone() else {
             return Task::none();
         };
-        let id = window::Id::unique();
-        let state = menu::State::new(id, parent, address, path, item.menu.clone());
-        let Some(output) = self
-            .bars
-            .get(&parent)
-            .and_then(|bar| bar.output.as_ref())
-            .and_then(|output| output.name.clone())
-        else {
-            return Task::none();
-        };
-        let notify = state.start(client);
-        self.menu = Some(state);
-        self.pending_menu = Some(id);
-        let create = overlay(id, output, "acul-shell-menu");
-        Task::batch([
-            create,
-            notify,
-            Task::perform(
-                async { tokio::time::sleep(Duration::from_secs(2)).await },
-                move |_| Message::MenuTimeout(id),
-            ),
-        ])
+        let state = menu::State::new(address, path, item.menu.clone());
+        let notify = state
+            .start(client)
+            .map(move |message| Message::Menu(id, message));
+        self.menu = Some(Popup {
+            id,
+            parent,
+            opened: false,
+            content: state,
+        });
+        Task::batch([overlay(id, output, "acul-shell-menu"), notify])
     }
 
     fn close_menu(&mut self) -> Task<Message> {
         let Some(menu) = self.menu.take() else {
             return Task::none();
         };
-        if let Some(id) = self.pending_menu.take() {
+        if !menu.opened {
             // A cancelled creation may still report NewShell after close.
-            self.cancelled.insert(id);
+            self.cancelled.insert(menu.id);
         }
         window::close(menu.id)
     }
@@ -280,14 +290,10 @@ impl Shell {
         let close = self.close_menu();
         let id = window::Id::unique();
         self.resolving = Some(id);
-        let target = self
-            .workspaces
-            .iter()
-            .find(|w| w.is_focused)
-            .and_then(|w| w.output.clone());
+        let target = self.workspaces.focused_output();
         let resolve = match target {
-            Some(output) if self.output(&output).is_some() => {
-                Task::done(Message::Target(id, Some(output)))
+            Some(output) if self.output(output).is_some() => {
+                Task::done(Message::Target(id, Some(output.to_owned())))
             }
             _ => Task::perform(focused_output(), move |output| Message::Target(id, output)),
         };
@@ -312,20 +318,13 @@ impl Shell {
         let Some(output) = self.output(&name).cloned() else {
             return Task::none();
         };
-        let scan = self.apps.open();
+        let scan = self.apps.open().map(Message::CatalogLoaded);
         self.launcher = Some(Launcher {
             id,
             output,
             opened: false,
         });
-        Task::batch([
-            overlay(id, name, "acul-shell-launcher"),
-            scan,
-            Task::perform(
-                async { tokio::time::sleep(Duration::from_secs(2)).await },
-                move |_| Message::LauncherTimeout(id),
-            ),
-        ])
+        Task::batch([overlay(id, name, "acul-shell-launcher"), scan])
     }
 
     fn hide_launcher(&mut self) -> Task<Message> {
@@ -341,28 +340,38 @@ impl Shell {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Quit => return iced::exit(),
-            Message::Toggle if self.launcher.is_some() || self.resolving.is_some() => {
+            Message::Command(ipc::Command::Quit) => return iced::exit(),
+            Message::Command(ipc::Command::TOGGLE)
+                if self.launcher.is_some() || self.resolving.is_some() =>
+            {
                 return self.hide_launcher();
             }
-            Message::Show | Message::Toggle => return self.show_launcher(),
-            Message::Hide => return self.hide_launcher(),
+            Message::Command(ipc::Command::SHOW) | Message::Command(ipc::Command::TOGGLE) => {
+                return self.show_launcher();
+            }
+            Message::Command(ipc::Command::HIDE) => return self.hide_launcher(),
             Message::Target(id, name) => return self.open_launcher(id, name),
             Message::CatalogLoaded(result) => self.apps.loaded(result),
             Message::Launcher(id, message) => {
                 if self.launcher.as_ref().is_some_and(|l| l.id == id) {
-                    return self.apps.update(id, message);
+                    if matches!(message, launcher::Message::Close) {
+                        return self.hide_launcher();
+                    }
+                    return self
+                        .apps
+                        .update(message)
+                        .map(move |message| Message::Launcher(id, message));
                 }
             }
             Message::Unfocused(id) if self.menu.as_ref().is_some_and(|menu| menu.id == id) => {
                 return self.close_menu();
             }
-            Message::Unfocused(id) | Message::CloseLauncher(id) => {
+            Message::Unfocused(id) => {
                 if self.launcher.as_ref().is_some_and(|l| l.id == id) {
                     return self.hide_launcher();
                 }
             }
-            Message::LauncherTimeout(id) => {
+            Message::OverlayTimeout(id) => {
                 if self
                     .launcher
                     .as_ref()
@@ -370,16 +379,23 @@ impl Shell {
                 {
                     return self.hide_launcher();
                 }
+                if self
+                    .menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.id == id && !menu.opened)
+                {
+                    return self.close_menu();
+                }
             }
             Message::Workspaces(workspaces) => self.workspaces = workspaces,
             Message::Focus(id) => {
-                return Task::perform(workspaces::focus(id), |_| Message::FocusRequested);
+                return Task::perform(workspaces::focus(id), |_| Message::Done);
             }
-            Message::FocusRequested | Message::Done => {}
+            Message::Done => {}
             Message::Tray(client, items) => {
                 self.tray = client;
                 self.items = items;
-                if let Some(menu) = self.menu.as_mut() {
+                if let Some(Popup { content: menu, .. }) = self.menu.as_mut() {
                     let Some(item) = self.items.iter().find(|item| {
                         item.address == menu.address && item.path.as_ref() == Some(&menu.path)
                     }) else {
@@ -394,21 +410,19 @@ impl Shell {
                 }
             }
             Message::OpenMenu(parent, address) => return self.open_menu(parent, address),
-            Message::MenuTimeout(id) => {
-                if self.pending_menu == Some(id) {
+            Message::Menu(id, menu::Message::Close) => {
+                if self.menu.as_ref().is_some_and(|menu| menu.id == id) {
                     return self.close_menu();
                 }
             }
             Message::Menu(id, message) => {
-                if let Some(menu) = self.menu.as_mut().filter(|menu| menu.id == id)
+                if let Some(Popup { content: menu, .. }) =
+                    self.menu.as_mut().filter(|menu| menu.id == id)
                     && let Some(client) = self.tray.clone()
                 {
-                    return menu.update(message, client);
-                }
-            }
-            Message::CloseMenu(id) => {
-                if self.menu.as_ref().is_some_and(|menu| menu.id == id) {
-                    return self.close_menu();
+                    return menu
+                        .update(message, client)
+                        .map(move |message| Message::Menu(id, message));
                 }
             }
             Message::Clock(clock) => self.clock = clock,
@@ -420,8 +434,8 @@ impl Shell {
                     launcher.opened = true;
                     return launcher::focus();
                 }
-                if self.menu.as_ref().is_some_and(|menu| menu.id == id) {
-                    self.pending_menu = None;
+                if let Some(menu) = self.menu.as_mut().filter(|menu| menu.id == id) {
+                    menu.opened = true;
                 } else {
                     self.bars.entry(id).or_default();
                 }
@@ -437,7 +451,6 @@ impl Shell {
                         return self.close_menu();
                     }
                     if menu.id == id {
-                        self.pending_menu = None;
                         self.menu = None;
                     }
                 }
@@ -505,33 +518,33 @@ impl Shell {
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
         if self.launcher.as_ref().is_some_and(|l| l.id == id) {
-            let backdrop = mouse_area(space().width(iced::Fill).height(iced::Fill))
-                .on_press(Message::CloseLauncher(id))
-                .on_right_press(Message::CloseLauncher(id))
-                .on_middle_press(Message::CloseLauncher(id));
-            let panel = container(opaque(self.apps.view(id)))
-                .padding([48, 16])
-                .center(iced::Fill);
+            let backdrop = backdrop(Message::Launcher(id, launcher::Message::Close));
+            let panel = container(opaque(
+                self.apps
+                    .view()
+                    .map(move |message| Message::Launcher(id, message)),
+            ))
+            .padding([48, 16])
+            .center(iced::Fill);
             return stack![backdrop, panel].into();
         }
-        if let Some(menu) = self.menu.as_ref().filter(|menu| menu.id == id) {
+        if let Some(popup) = self.menu.as_ref().filter(|menu| menu.id == id) {
+            let menu = &popup.content;
+
             let icon = self
                 .items
                 .iter()
                 .position(|item| item.address == menu.address)
-                .and_then(|index| self.bars.get(&menu.parent)?.icon_x(index));
+                .and_then(|index| self.bars.get(&popup.parent)?.icon_x(index));
             return responsive(move |size| {
                 let width = size.width.min(280.);
                 let y = size.height.min(bar::HEIGHT as f32);
                 let height = (size.height - y).min(menu.height() as f32);
                 let right = icon.map_or(size.width, |x| x as f32 + 20.);
                 let x = (right - width).clamp(0., size.width - width);
-                let backdrop = mouse_area(space().width(iced::Fill).height(iced::Fill))
-                    .on_press(Message::CloseMenu(id))
-                    .on_right_press(Message::CloseMenu(id))
-                    .on_middle_press(Message::CloseMenu(id));
+                let backdrop = backdrop(Message::Menu(id, menu::Message::Close));
                 let panel = opaque(
-                    container(menu.view())
+                    container(menu.view().map(move |message| Message::Menu(id, message)))
                         .width(width)
                         .height(height)
                         .clip(true),
@@ -541,7 +554,7 @@ impl Shell {
             .into();
         }
         let Some(bar) = self.bars.get(&id) else {
-            return iced::widget::space().width(iced::Fill).into();
+            return space().width(iced::Fill).into();
         };
         let output = bar
             .output
@@ -550,7 +563,7 @@ impl Shell {
         bar::view(
             id,
             &self.clock,
-            workspaces::for_output(&self.workspaces, output),
+            self.workspaces.for_output(output),
             &self.items,
         )
     }
@@ -559,6 +572,15 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tray_popup(id: window::Id, parent: window::Id) -> Popup {
+        Popup {
+            id,
+            parent,
+            opened: false,
+            content: menu::State::new("app".into(), "/Menu".into(), None),
+        }
+    }
 
     fn with_output() -> Shell {
         let mut shell = Shell::new(shell::channel().1);
@@ -577,21 +599,21 @@ mod tests {
     #[test]
     fn repeated_controls_cancel_old_queries_and_pending_surfaces() {
         let mut shell = with_output();
-        let _ = shell.update(Message::Show);
+        let _ = shell.update(Message::Command(ipc::Command::SHOW));
         let old = shell.resolving.expect("query started");
-        let _ = shell.update(Message::Show);
+        let _ = shell.update(Message::Command(ipc::Command::SHOW));
         assert_eq!(shell.resolving, Some(old));
-        let _ = shell.update(Message::Toggle);
+        let _ = shell.update(Message::Command(ipc::Command::TOGGLE));
         assert_eq!(shell.resolving, None);
-        let _ = shell.update(Message::Toggle);
+        let _ = shell.update(Message::Command(ipc::Command::TOGGLE));
         let id = shell.resolving.expect("second query started");
         let _ = shell.update(Message::Target(old, Some("DP-1".into())));
         assert_eq!(shell.resolving, Some(id));
         assert!(shell.launcher.is_none());
         let _ = shell.update(Message::Target(id, Some("DP-1".into())));
         assert_eq!(shell.launcher.as_ref().map(|l| l.id), Some(id));
-        let _ = shell.update(Message::Hide);
-        let _ = shell.update(Message::Hide);
+        let _ = shell.update(Message::Command(ipc::Command::HIDE));
+        let _ = shell.update(Message::Command(ipc::Command::HIDE));
         let _ = shell.update(Message::Opened(id));
         assert!(shell.launcher.is_none());
         assert_eq!(shell.bars.len(), 1);
@@ -607,12 +629,15 @@ mod tests {
             }),
             None,
         ] {
-            let _ = shell.update(Message::Show);
+            let _ = shell.update(Message::Command(ipc::Command::SHOW));
             let id = shell.resolving.expect("query started");
             let _ = shell.update(Message::Target(id, Some("DP-1".into())));
             let _ = shell.update(Message::Opened(id));
-            let _ = shell.update(Message::LauncherTimeout(id));
-            let _ = shell.update(Message::CloseLauncher(window::Id::unique()));
+            let _ = shell.update(Message::OverlayTimeout(id));
+            let _ = shell.update(Message::Launcher(
+                window::Id::unique(),
+                launcher::Message::Close,
+            ));
             assert!(shell.launcher.as_ref().is_some_and(|l| l.opened));
             if let Some(output) = event {
                 let _ = shell.update(Message::Associated(id, Some(output)));
@@ -669,18 +694,25 @@ mod tests {
         let mut shell = with_output();
         let parent = *shell.bars.keys().next().expect("bar");
         let id = window::Id::unique();
-        shell.menu = Some(menu::State::new(
-            id,
-            parent,
-            "app".into(),
-            "/Menu".into(),
-            None,
-        ));
+        shell.menu = Some(tray_popup(id, parent));
         let _ = shell.update(Message::Unfocused(parent));
         let _ = shell.update(Message::Unfocused(window::Id::unique()));
         assert!(shell.menu.is_some());
         let _ = shell.update(Message::Unfocused(id));
         assert!(shell.menu.is_none());
+        assert!(shell.bars.contains_key(&parent));
+    }
+
+    #[test]
+    fn timed_out_menu_cannot_reappear_as_a_bar() {
+        let mut shell = with_output();
+        let parent = *shell.bars.keys().next().expect("bar");
+        let id = window::Id::unique();
+        shell.menu = Some(tray_popup(id, parent));
+        let _ = shell.update(Message::OverlayTimeout(id));
+        assert!(shell.menu.is_none());
+        let _ = shell.update(Message::Opened(id));
+        assert!(!shell.bars.contains_key(&id));
         assert!(shell.bars.contains_key(&parent));
     }
 
@@ -691,27 +723,25 @@ mod tests {
         let previous = window::Id::unique();
         let current = window::Id::unique();
         let _ = shell.update(Message::Opened(parent));
-        shell.menu = Some(menu::State::new(
-            current,
-            parent,
-            "app".into(),
-            "/Menu".into(),
-            None,
-        ));
-        shell.pending_menu = Some(current);
+        shell.menu = Some(tray_popup(current, parent));
         shell.cancelled.insert(previous);
         for event in [
             Message::Opened(previous),
-            Message::MenuTimeout(previous),
-            Message::CloseMenu(previous),
+            Message::OverlayTimeout(previous),
+            Message::Menu(previous, menu::Message::Close),
             Message::Closed(previous),
         ] {
             let _ = shell.update(event);
         }
-        assert_eq!(shell.pending_menu, Some(current));
+        assert!(
+            shell
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.id == current && !menu.opened)
+        );
         let _ = shell.update(Message::Opened(current));
-        let _ = shell.update(Message::MenuTimeout(current));
-        assert!(shell.pending_menu.is_none());
+        let _ = shell.update(Message::OverlayTimeout(current));
+        assert!(shell.menu.as_ref().is_some_and(|menu| menu.opened));
         assert_eq!(shell.menu.as_ref().map(|m| m.id), Some(current));
         assert_eq!(shell.bars.len(), 1);
         let _ = shell.update(Message::Closed(parent));

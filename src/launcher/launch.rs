@@ -4,16 +4,11 @@ use std::env;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use super::entry::Entry;
-
-use super::catalog;
+use super::{catalog, entry::Entry};
 
 /// A recoverable application launch error.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The desktop entry has no executable command.
-    #[error("This application has no launch command")]
-    MissingCommand,
     /// A terminal application needs an installed terminal emulator.
     #[error("No supported terminal emulator found; install a terminal to open this application")]
     MissingTerminal,
@@ -32,21 +27,18 @@ pub enum Error {
 ///
 /// Reap children without blocking the resident shell.
 pub fn spawn(entry: &Entry) -> Result<(), Error> {
-    let Some(program) = entry.command.first() else {
-        return Err(Error::MissingCommand);
-    };
+    let (program, arguments) = entry.command();
     let mut command = if entry.terminal {
         let paths: Vec<PathBuf> =
             env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
         let (terminal, prefix) = terminal(&paths).ok_or(Error::MissingTerminal)?;
         let mut command = Command::new(terminal);
-        command.args(prefix).args(&entry.command);
+        command.args(prefix).arg(program);
         command
     } else {
-        let mut command = Command::new(program);
-        command.args(&entry.command[1..]);
-        command
+        Command::new(program)
     };
+    command.args(arguments);
     if let Some(directory) = &entry.directory {
         command.current_dir(directory);
     }
@@ -62,7 +54,7 @@ pub fn spawn(entry: &Entry) -> Result<(), Error> {
             });
         })
         .map_err(|source| Error::Spawn {
-            program: program.clone(),
+            program: program.to_owned(),
             source,
         })
 }
@@ -128,11 +120,8 @@ mod tests {
         ));
         fs::create_dir_all(&directory).unwrap();
         let names = ["argument with spaces", "$(touch injected)", "semi;colon"];
-        let mut entry = entry("touch");
-        entry.command = vec!["touch".into(), "--".into()];
-        entry
-            .command
-            .extend(names.iter().map(|name| (*name).into()));
+        let mut entry =
+            entry(r#"touch -- "argument with spaces" "$(touch injected)" "semi;colon""#);
         entry.directory = Some(directory.clone());
         spawn(&entry).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);

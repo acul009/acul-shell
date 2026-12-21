@@ -3,10 +3,10 @@
 use crate::launcher::entry::Entry;
 
 /// Returns the exact entry indexes to display and activate, without duplicates.
-pub fn order(entries: &[Entry], query: &str) -> Vec<usize> {
+pub fn order<'a>(entries: impl IntoIterator<Item = &'a Entry>, query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     let mut ranked = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
+    for (index, entry) in entries.into_iter().enumerate() {
         let name = entry.name.to_lowercase();
         let score = if query.is_empty() {
             pin(entry).unwrap_or(5)
@@ -39,12 +39,6 @@ pub fn order(entries: &[Entry], query: &str) -> Vec<usize> {
     ranked.into_iter().map(|(_, _, _, index)| index).collect()
 }
 
-/// Whether this installed application belongs in the default pinned section.
-#[cfg(test)]
-pub fn is_pinned(entry: &Entry) -> bool {
-    pin(entry).is_some()
-}
-
 fn pin(entry: &Entry) -> Option<u8> {
     match entry.id.to_lowercase().as_str() {
         "google-chrome.desktop" | "google-chrome-stable.desktop" | "com.google.chrome.desktop" => {
@@ -67,7 +61,7 @@ fn pin(entry: &Entry) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_pinned, order};
+    use super::{order, pin};
     use crate::launcher::entry::Entry;
     use std::path::PathBuf;
 
@@ -93,8 +87,8 @@ mod tests {
         ];
         assert_eq!(order(&entries, ""), [3, 4, 1, 2, 0]);
         assert_eq!(order(&entries, "  "), [3, 4, 1, 2, 0]);
-        assert!(is_pinned(&entries[4]));
-        assert!(!is_pinned(&entries[0]));
+        assert!(pin(&entries[4]).is_some());
+        assert!(pin(&entries[0]).is_none());
     }
 
     #[test]
