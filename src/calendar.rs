@@ -1,8 +1,8 @@
 //! German month calendar for the clock popup.
 use chrono::{Datelike, Months, NaiveDate};
 use iced::keyboard::key::Named;
-use iced::widget::{button, column, container, row, scrollable, svg, text};
-use iced::{Center, Element, Fill, Shrink, border};
+use iced::widget::{button, column, container, row, svg, text};
+use iced::{Center, Element, Fill, border};
 
 use crate::{palette, sky};
 
@@ -153,7 +153,7 @@ impl State {
             };
             content = content.push(solar);
         }
-        container(scrollable(content.push(today).padding(14)).height(Shrink))
+        container(content.push(today).padding(14))
             .max_height(max_height)
             .clip(true)
             .width(328)
