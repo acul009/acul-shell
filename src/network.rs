@@ -3,7 +3,7 @@ mod backend;
 
 use iced::futures::{SinkExt, Stream};
 use iced::widget::{button, column, container, row, scrollable, text};
-use iced::{Center, Element, Fill, Subscription, Task, border, clipboard, window};
+use iced::{Center, Element, Fill, Subscription, Task, clipboard, window};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -198,14 +198,7 @@ impl State {
                 }
             }
         }
-        container(body)
-            .width(328)
-            .padding(14)
-            .clip(true)
-            .style(|_| {
-                container::background(palette::PANEL.scale_alpha(0.92)).border(border::rounded(14))
-            })
-            .into()
+        container(body).width(328).padding(14).clip(true).into()
     }
 }
 

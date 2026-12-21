@@ -5,7 +5,24 @@ use std::time::{Duration, Instant};
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path};
 use iced::{Color, Element, Event, Fill, Point, Rectangle, Renderer, Theme, mouse, window};
 
-use crate::config::Stars;
+use crate::{config::Stars, palette};
+
+pub fn panel<'a, Message: 'static>(
+    settings: Stars,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    use iced::widget::{container, stack};
+
+    // Keep the 92% panel opacity while dimming the field behind controls.
+    let surface = |alpha| {
+        container::background(palette::PANEL.scale_alpha(alpha)).border(iced::border::rounded(14))
+    };
+    let controls = container(content).style(move |_| surface(0.6));
+    let field = container(view(settings)).padding(8);
+    container(stack![controls].push_under(field))
+        .style(move |_| surface(0.8))
+        .into()
+}
 
 const INTERVAL: Duration = Duration::from_millis(60);
 

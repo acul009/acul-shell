@@ -5,7 +5,7 @@ use crate::palette;
 use iced::futures::Stream;
 use iced::mouse::ScrollDelta;
 use iced::widget::{button, column, container, row, scrollable, slider, svg, text};
-use iced::{Center, Element, Fill, border};
+use iced::{Center, Element, Fill};
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -313,9 +313,6 @@ impl State {
             .width(328)
             .padding(14)
             .clip(true)
-            .style(|_| {
-                container::background(palette::PANEL.scale_alpha(0.92)).border(border::rounded(14))
-            })
             .into()
     }
 }

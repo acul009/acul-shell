@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::keyboard::key::Named;
-use iced::widget::{button, column, container, operation, row, rule, scrollable, stack, text};
+use iced::widget::{button, column, container, operation, row, rule, scrollable, text};
 use iced::{Center, Element, Fill, Task, border};
 use system_tray::client::{ActivateRequest, Client};
 use system_tray::menu::{MenuItem, MenuType, ToggleState, ToggleType, TrayMenu};
 
 const LIST: &str = "tray-menu";
 const ROW: f32 = 34.0;
-const SEPARATOR: f32 = 9.0;
+const SEPARATOR: f32 = 2.0;
 const PADDING: f32 = 8.0;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -358,20 +358,11 @@ impl State {
             }
             rows = rows.push(action);
         }
-        // Dim the stars behind labels. Together the two layers give the panel 92% opacity.
         let actions = container(panel.push(scrollable(rows).id(LIST).height(Fill)))
             .padding(PADDING)
             .width(Fill)
-            .height(Fill)
-            .style(|_| {
-                container::background(palette::PANEL.scale_alpha(0.6)).border(border::rounded(14))
-            });
-        let field = container(stars::view(stars)).padding(PADDING);
-        container(stack![actions].push_under(field))
-            .style(|_| {
-                container::background(palette::PANEL.scale_alpha(0.8)).border(border::rounded(14))
-            })
-            .into()
+            .height(Fill);
+        stars::panel(stars, actions)
     }
 }
 
@@ -417,9 +408,9 @@ mod tests {
         ));
         assert_eq!(popup.height(), 50);
         popup.branch.push(1);
-        assert_eq!(popup.height(), 93);
+        assert_eq!(popup.height(), 86);
         popup.status = Some("Action unavailable");
-        assert_eq!(popup.height(), 127);
+        assert_eq!(popup.height(), 120);
         popup.refresh(Some(tree(2, (1..20).map(item).collect())));
         assert_eq!(popup.height(), 360);
         popup.refresh(None);

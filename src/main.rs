@@ -179,9 +179,10 @@ fn overlay(id: window::Id, output: String, namespace: &str) -> Task<Message> {
 fn control_panel(
     id: window::Id,
     offset: f32,
+    stars: config::Stars,
     content: Element<'_, Message>,
 ) -> Element<'_, Message> {
-    let panel = container(opaque(content))
+    let panel = container(opaque(stars::panel(stars, content)))
         .padding(
             iced::Padding::new(4.)
                 .top(bar::HEIGHT as f32 + 6.)
@@ -987,17 +988,23 @@ impl Shell {
                     return stack![backdrop(Message::ClosePopup(id)), panel].into();
                 }
                 Content::Notifications => {
-                    let center = notifications::center::view(&self.notices, self.settings.stars)
+                    let center = notifications::center::view(&self.notices)
                         .map(move |command| Message::Notification(id, command));
-                    return control_panel(id, 40., center);
+                    return control_panel(id, 40., self.settings.stars, center);
                 }
                 Content::Network => {
-                    return control_panel(id, 68., self.network.view(id).map(Message::Network));
+                    return control_panel(
+                        id,
+                        68.,
+                        self.settings.stars,
+                        self.network.view(id).map(Message::Network),
+                    );
                 }
                 Content::Sound => {
                     return control_panel(
                         id,
                         96.,
+                        self.settings.stars,
                         self.sound
                             .view()
                             .map(move |msg| Message::SoundMenu(id, msg)),

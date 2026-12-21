@@ -2,13 +2,11 @@
 use std::collections::HashMap;
 
 use chrono::Datelike;
-use iced::widget::{
-    button, column, container, image, row, scrollable, space, stack, text, toggler,
-};
+use iced::widget::{button, column, container, image, row, scrollable, space, text, toggler};
 use iced::{Center, ContentFit, Element, Fill, border};
 
 use super::{Command, Item, Snapshot};
-use crate::{calendar, config, palette, stars};
+use crate::{calendar, palette};
 
 /// The service already supplies newest-first records. Keep that order within
 /// each group and let the first occurrence place the group.
@@ -102,7 +100,7 @@ fn card(item: &Item, available: bool) -> Element<'_, Command> {
         .into()
 }
 
-pub fn view(snapshot: &Snapshot, settings: config::Stars) -> Element<'_, Command> {
+pub fn view(snapshot: &Snapshot) -> Element<'_, Command> {
     let available = snapshot.available;
     let mut header = row![text("Notifications").size(21), space().width(Fill)].align_y(Center);
     if !snapshot.items.is_empty() && available {
@@ -138,12 +136,9 @@ pub fn view(snapshot: &Snapshot, settings: config::Stars) -> Element<'_, Command
             "No notifications"
         };
         content = content.push(
-            stack![
-                container(text(caption).size(15).color(palette::MUTED))
-                    .center_x(Fill)
-                    .center_y(112)
-            ]
-            .push_under(stars::view(settings)),
+            container(text(caption).size(15).color(palette::MUTED))
+                .center_x(Fill)
+                .center_y(112),
         );
     } else {
         let mut history = column![].spacing(14);
@@ -164,14 +159,7 @@ pub fn view(snapshot: &Snapshot, settings: config::Stars) -> Element<'_, Command
             container(scrollable(history.padding(iced::Padding::ZERO.right(12)))).max_height(460),
         );
     }
-    container(content)
-        .width(380)
-        .padding(14)
-        .clip(true)
-        .style(|_| {
-            container::background(palette::PANEL.scale_alpha(0.92)).border(border::rounded(14))
-        })
-        .into()
+    container(content).width(380).padding(14).clip(true).into()
 }
 
 #[cfg(test)]
@@ -183,7 +171,7 @@ mod tests {
     #[test]
     fn history_preserves_application_and_message_recency() {
         let mut snapshot = Snapshot::default();
-        let _ = view(&snapshot, config::Stars::default());
+        let _ = view(&snapshot);
         for (id, app) in [(3, "Mail"), (2, "Chat"), (1, "Mail")] {
             snapshot.items.push(Arc::new(Item {
                 key: Key {
@@ -209,6 +197,6 @@ mod tests {
         assert_eq!(ordered[0].0, "Mail");
         assert_eq!(ordered[0].1[1].key.id, 1);
         assert_eq!(ordered[1].0, "Chat");
-        let _ = view(&snapshot, config::Stars::default());
+        let _ = view(&snapshot);
     }
 }
