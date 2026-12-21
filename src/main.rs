@@ -1032,10 +1032,13 @@ impl Shell {
                 let x = (right - width).clamp(0., size.width - width);
                 let backdrop = backdrop(Message::Menu(id, menu::Message::Close));
                 let panel = opaque(
-                    container(menu.view().map(move |message| Message::Menu(id, message)))
-                        .width(width)
-                        .height(height)
-                        .clip(true),
+                    container(
+                        menu.view(self.settings.stars)
+                            .map(move |message| Message::Menu(id, message)),
+                    )
+                    .width(width)
+                    .height(height)
+                    .clip(true),
                 );
                 stack![backdrop, pin(panel).x(x).y(y)].into()
             })

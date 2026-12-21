@@ -1,10 +1,10 @@
 //! A single popup navigates the levels of one live DBusMenu.
-use crate::palette;
+use crate::{config, palette, stars};
 use std::sync::Arc;
 use std::time::Duration;
 
 use iced::keyboard::key::Named;
-use iced::widget::{button, column, container, operation, row, rule, scrollable, text};
+use iced::widget::{button, column, container, operation, row, rule, scrollable, stack, text};
 use iced::{Center, Element, Fill, Task, border};
 use system_tray::client::{ActivateRequest, Client};
 use system_tray::menu::{MenuItem, MenuType, ToggleState, ToggleType, TrayMenu};
@@ -296,7 +296,7 @@ impl State {
     }
 
     /// Render the current level with disabled actions and selection highlighting.
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, stars: config::Stars) -> Element<'_, Message> {
         let mut panel = column![];
         if !self.branch.is_empty() {
             panel = panel.push(
@@ -358,11 +358,19 @@ impl State {
             }
             rows = rows.push(action);
         }
-        container(panel.push(scrollable(rows).id(LIST).height(Fill)))
+        // Dim the stars behind labels. Together the two layers give the panel 92% opacity.
+        let actions = container(panel.push(scrollable(rows).id(LIST).height(Fill)))
             .padding(PADDING)
             .width(Fill)
             .height(Fill)
-            .style(|_| container::background(palette::PANEL).border(iced::border::rounded(10)))
+            .style(|_| {
+                container::background(palette::PANEL.scale_alpha(0.6)).border(border::rounded(14))
+            });
+        let field = container(stars::view(stars)).padding(PADDING);
+        container(stack![actions].push_under(field))
+            .style(|_| {
+                container::background(palette::PANEL.scale_alpha(0.8)).border(border::rounded(14))
+            })
             .into()
     }
 }
