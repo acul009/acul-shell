@@ -32,6 +32,7 @@ dependencies = [
  "image",
  "niri-ipc",
  "serde",
+ "serde_json",
  "system-tray",
  "thiserror 2.0.21",
  "tokio",

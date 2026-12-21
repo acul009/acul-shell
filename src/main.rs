@@ -16,6 +16,7 @@ mod palette;
 mod picture;
 mod session;
 mod sky;
+mod sound;
 mod stars;
 mod tray;
 mod workspaces;
@@ -110,6 +111,7 @@ struct Shell {
     tray: Option<Arc<Client>>,
     items: Vec<tray::Item>,
     toasts: notifications::toasts::State,
+    sound: sound::State,
     notices: Arc<notifications::Snapshot>,
     notification_client: Option<notifications::Client>,
     menu: Option<Popup>,
@@ -131,6 +133,7 @@ struct Popup {
 enum Menu {
     Tray(String),
     Notifications,
+    Sound,
     Session,
     Calendar,
 }
@@ -138,6 +141,7 @@ enum Menu {
 enum Content {
     Calendar(calendar::State),
     Notifications,
+    Sound,
     Tray(menu::State),
     Session(session::State),
 }
@@ -166,6 +170,21 @@ fn overlay(id: window::Id, output: String, namespace: &str) -> Task<Message> {
             move |_| Message::OverlayTimeout(id),
         ),
     ])
+}
+
+fn control_panel(
+    id: window::Id,
+    offset: f32,
+    content: Element<'_, Message>,
+) -> Element<'_, Message> {
+    let panel = container(opaque(content))
+        .padding(
+            iced::Padding::new(4.)
+                .top(bar::HEIGHT as f32 + 6.)
+                .right(offset),
+        )
+        .align_right(iced::Fill);
+    stack![backdrop(Message::ClosePopup(id)), panel].into()
 }
 
 fn backdrop(close: Message) -> Element<'static, Message> {
@@ -218,6 +237,8 @@ enum Message {
     Tray(Option<Arc<Client>>, Vec<tray::Item>),
     Activate(ActivateRequest),
     OpenMenu(window::Id, Menu),
+    Sound(sound::Message),
+    SoundMenu(window::Id, sound::Message),
     Notices(notifications::Event),
     ToastTarget(window::Id, Option<String>),
     Toast(window::Id, notifications::Command),
@@ -240,6 +261,7 @@ impl Shell {
             tray: None,
             items: Vec::new(),
             toasts: Default::default(),
+            sound: Default::default(),
             notices: Arc::default(),
             notification_client: None,
             menu: None,
@@ -279,6 +301,7 @@ impl Shell {
             });
         Subscription::batch([
             Subscription::batch(frames),
+            Subscription::run(sound::listen).map(Message::Sound),
             Subscription::run(notifications::listen).map(Message::Notices),
             Subscription::run(config::listen).map(Message::Settings),
             if self.settings.background().is_some() {
@@ -329,7 +352,7 @@ impl Shell {
                 .with(menu.id)
                 .filter_map(|(id, (source, key))| (id == source).then_some((id, key)));
                 match menu.content {
-                    Content::Notifications => keys.filter_map(|(id, key)| {
+                    Content::Sound | Content::Notifications => keys.filter_map(|(id, key)| {
                         (key == keyboard::key::Named::Escape).then_some(Message::ClosePopup(id))
                     }),
                     Content::Session(_) => {
@@ -405,6 +428,7 @@ impl Shell {
                     Task::none(),
                 )
             }
+            Menu::Sound => (Content::Sound, Task::none()),
             Menu::Notifications => (Content::Notifications, Task::none()),
             Menu::Session => (Content::Session(session::State::default()), Task::none()),
         };
@@ -596,6 +620,16 @@ impl Shell {
             Message::Unfocused(id) => {
                 if self.launcher.as_ref().is_some_and(|l| l.id == id) {
                     return self.hide_launcher();
+                }
+            }
+            Message::Sound(message) => self.sound.update(message),
+            Message::SoundMenu(id, message) => {
+                if self
+                    .menu
+                    .as_ref()
+                    .is_some_and(|p| p.id == id && matches!(p.content, Content::Sound))
+                {
+                    self.sound.update(message);
                 }
             }
             Message::Notices(event) => {
@@ -931,14 +965,16 @@ impl Shell {
                 Content::Notifications => {
                     let center = notifications::center::view(&self.notices, self.settings.stars)
                         .map(move |command| Message::Notification(id, command));
-                    let panel = container(opaque(center))
-                        .padding(
-                            iced::Padding::new(4.)
-                                .top(bar::HEIGHT as f32 + 6.)
-                                .right(40),
-                        )
-                        .align_right(iced::Fill);
-                    return stack![backdrop(Message::ClosePopup(id)), panel].into();
+                    return control_panel(id, 40., center);
+                }
+                Content::Sound => {
+                    return control_panel(
+                        id,
+                        68.,
+                        self.sound
+                            .view()
+                            .map(move |msg| Message::SoundMenu(id, msg)),
+                    );
                 }
                 Content::Session(state) => {
                     let panel = container(opaque(
@@ -987,7 +1023,7 @@ impl Shell {
             self.workspaces.for_output(output),
             &self.items,
             self.sky.moon(),
-            controls::view(id, &self.notices),
+            controls::view(id, &self.notices, &self.sound),
         )
     }
 }

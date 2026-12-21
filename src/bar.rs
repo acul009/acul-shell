@@ -389,13 +389,13 @@ mod tests {
             offset: 0.,
             ..Default::default()
         };
-        assert_eq!(state.icon_x(0), Some(1148));
-        assert_eq!(state.icon_x(1), Some(1178));
+        assert_eq!(state.icon_x(0), Some(1120));
+        assert_eq!(state.icon_x(1), Some(1150));
         let scrolled = State {
             offset: 30.,
             ..state
         };
-        assert_eq!(scrolled.icon_x(1), Some(1148));
+        assert_eq!(scrolled.icon_x(1), Some(1120));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use crate::{Menu, Message, bar, notifications, palette};
 use iced::widget::{button, container, row, space, stack, svg};
 use iced::{Element, Fill, border, window};
 
-const COUNT: i32 = 1;
+const COUNT: i32 = 2;
 const GAP: i32 = 4;
 pub const WIDTH: i32 = COUNT * bar::CONTENT_SIZE + (COUNT - 1) * GAP + 8;
 
@@ -44,7 +44,11 @@ fn control(
         .into()
 }
 
-pub fn view(id: window::Id, notices: &notifications::Snapshot) -> Element<'static, Message> {
+pub fn view(
+    id: window::Id,
+    notices: &notifications::Snapshot,
+    sound: &crate::sound::State,
+) -> Element<'static, Message> {
     let bell = if notices.dnd {
         include_bytes!("controls/quiet.svg").as_slice()
     } else {
@@ -56,5 +60,8 @@ pub fn view(id: window::Id, notices: &notifications::Snapshot) -> Element<'stati
         svg::Handle::from_memory(bell),
         notices.items.iter().any(|item| item.unread),
     );
-    row![bell].spacing(GAP as f32).into()
+    let speaker = iced::widget::mouse_area(control(id, Menu::Sound, sound.icon(), false))
+        .on_middle_press(Message::Sound(crate::sound::Message::TOGGLE_MUTE))
+        .on_scroll(|delta| Message::Sound(crate::sound::Message::wheel(delta)));
+    row![speaker, bell].spacing(GAP as f32).into()
 }
