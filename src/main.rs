@@ -22,6 +22,7 @@ use clap::Parser;
 use iced::widget::{container, mouse_area, opaque, pin, responsive, space, stack};
 use iced::{Color, Element, Subscription, Task, theme, window};
 use iced::{event, keyboard};
+use iced_exwlshell::redraw::Scope;
 use iced_exwlshell::reexport::{Anchor, KeyboardInteractivity, Layer, LayerSize};
 use iced_exwlshell::reexport::{NewLayerShellSettings, OutputOption};
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
@@ -63,6 +64,10 @@ fn run() -> Result<(), Error> {
         Shell::view,
     )
     .theme(Shell::theme)
+    .redraw_scope(|message| match message {
+        Message::Frame(id, _) => Scope::Window(*id),
+        _ => Scope::All,
+    })
     .style(|_, _| theme::Style {
         background_color: Color::TRANSPARENT,
         text_color: palette::TEXT,
@@ -187,7 +192,7 @@ enum Message {
     Workspaces(workspaces::Snapshot),
     Focus(u64),
     Clock(chrono::DateTime<chrono::Local>),
-    Frame(Instant),
+    Frame(window::Id, Instant),
     Opened(window::Id),
     Closed(window::Id),
     Associated(window::Id, Option<bar::Output>),
@@ -250,15 +255,26 @@ impl Shell {
     }
 
     fn subscription(&self, listener: ipc::Listener) -> Subscription<Message> {
+        let moving_bars = self
+            .bars
+            .iter()
+            .filter_map(|(&id, bar)| bar.animating().then_some(id));
+        let launcher = self
+            .launcher
+            .as_ref()
+            .filter(|_| self.apps.animating())
+            .map(|l| l.id);
+        let calendar = self.menu.as_ref().and_then(|popup| match &popup.content {
+            Content::Calendar(state) if state.animating() => Some(popup.id),
+            _ => None,
+        });
+        let frames = moving_bars.chain(launcher).chain(calendar).map(|id| {
+            iced::time::every(Duration::from_millis(16))
+                .with(id)
+                .map(|(id, now)| Message::Frame(id, now))
+        });
         Subscription::batch([
-            if self.apps.animating()
-                || matches!(self.menu.as_ref().map(|popup| &popup.content), Some(Content::Calendar(state)) if state.animating())
-                || self.bars.values().any(bar::State::animating)
-            {
-                iced::time::every(Duration::from_millis(16)).map(Message::Frame)
-            } else {
-                Subscription::none()
-            },
+            Subscription::batch(frames),
             Subscription::run(config::listen).map(Message::Settings),
             if self.settings.background().is_some() {
                 iced::time::every(Duration::from_secs(1))
@@ -661,17 +677,21 @@ impl Shell {
                 }
             }
             Message::Clock(now) => self.refresh_clock(now),
-            Message::Frame(now) => {
-                self.apps.tick(now);
-                for bar in self.bars.values_mut() {
+            Message::Frame(id, now) => {
+                if let Some(bar) = self.bars.get_mut(&id) {
                     bar.tick(now);
-                }
-                if let Some(Popup {
+                } else if self
+                    .launcher
+                    .as_ref()
+                    .is_some_and(|launcher| launcher.id == id)
+                {
+                    self.apps.tick(now);
+                } else if let Some(Popup {
                     content: Content::Calendar(state),
                     ..
-                }) = self.menu.as_mut()
+                }) = self.menu.as_mut().filter(|menu| menu.id == id)
                 {
-                    state.tick(now, &self.sky);
+                    state.tick(now);
                 }
             }
             Message::Opened(id) => {
@@ -689,7 +709,7 @@ impl Shell {
                 if let Some(menu) = self.menu.as_mut().filter(|menu| menu.id == id) {
                     menu.opened = true;
                     if let Content::Calendar(state) = &mut menu.content {
-                        state.open(Instant::now(), &self.sky);
+                        state.open(Instant::now());
                     }
                 } else {
                     self.bars.entry(id).or_default();

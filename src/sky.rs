@@ -47,20 +47,6 @@ impl Phase {
     fn image(self) -> svg::Handle {
         svg::Handle::from_memory(PHASES[self.index()].1)
     }
-
-    fn illustration(self) -> svg::Handle {
-        // The terminator projects onto the disk as half an ellipse.
-        let radius = 45. * (self.0 * std::f64::consts::TAU).cos();
-        let waxing = self.0 < 0.5;
-        let limb = u8::from(waxing);
-        let shadow = u8::from(waxing == (radius < 0.));
-        let light = format!(
-            r#"<path d="M50 5A45 45 0 0 {limb} 50 95A{:.3} 45 0 0 {shadow} 50 5" fill="url(#light)"/>"#,
-            radius.abs()
-        );
-        let svg = include_str!("sky/new.svg").replace("<!-- sunlight -->", &light);
-        svg::Handle::from_memory(svg.into_bytes())
-    }
 }
 
 /// Current astronomy, independent of which calendar month is being browsed.
@@ -70,7 +56,6 @@ pub struct Today {
     location: Option<Location>,
     phase: Phase,
     moon: svg::Handle,
-    illustration: svg::Handle,
     sun: Option<Events>,
 }
 
@@ -84,7 +69,6 @@ impl Today {
             location,
             phase,
             moon: phase.image(),
-            illustration: phase.illustration(),
             sun: location.map(|point| sun::events(day, point)),
         }
     }
@@ -102,20 +86,15 @@ impl Today {
             self.moon = phase.image();
         }
         self.phase = phase;
-        self.illustration = phase.illustration();
     }
 
     pub fn moon(&self) -> svg::Handle {
         self.moon.clone()
     }
 
-    /// Sweep through the preceding quarter cycle and settle on the current phase.
-    pub fn calendar_moon(&self, progress: f32) -> svg::Handle {
-        if progress >= 1. {
-            return self.illustration.clone();
-        }
-        let remaining = f64::from(1. - progress);
-        Phase((self.phase.0 - 0.25 * remaining * remaining).rem_euclid(1.)).illustration()
+    /// Fraction of a lunation elapsed since the last new moon.
+    pub fn lunation(&self) -> f64 {
+        self.phase.0
     }
 
     pub fn name(&self) -> &'static str {

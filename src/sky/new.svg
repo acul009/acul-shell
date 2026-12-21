@@ -5,7 +5,6 @@
     </radialGradient>
   </defs>
   <circle cx="50" cy="50" r="45" fill="#46494b" stroke="#adad9d" stroke-width="1.5"/>
-  <!-- sunlight -->
   <g fill="#29282b" opacity=".14">
     <circle cx="28" cy="38" r="11"/><circle cx="38" cy="50" r="7"/>
     <circle cx="40" cy="21" r="4"/><circle cx="20" cy="53" r="3"/>
