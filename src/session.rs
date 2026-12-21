@@ -1,11 +1,11 @@
 //! Session controls for the bar's power menu.
-use crate::palette;
+use crate::{config, palette, stars};
 use std::io;
 use std::process::Command;
 
 use iced::keyboard::key::Named;
-use iced::widget::{button, column, container, row, text};
-use iced::{Element, Fill, Task, border};
+use iced::widget::{button, column, container, row, stack, svg, text};
+use iced::{Center, Element, Fill, Task, border};
 
 /// System operations available from the session popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +31,16 @@ impl Action {
             Self::Restart => "Restart",
             Self::Shutdown => "Shutdown",
         }
+    }
+
+    fn icon(self) -> svg::Handle {
+        let bytes: &'static [u8] = match self {
+            Self::Lock => include_bytes!("session/lock.svg"),
+            Self::Logout => include_bytes!("session/logout.svg"),
+            Self::Restart => include_bytes!("session/restart.svg"),
+            Self::Shutdown => include_bytes!("session.svg"),
+        };
+        svg::Handle::from_memory(bytes)
     }
 
     fn run(self) -> io::Result<()> {
@@ -134,52 +144,88 @@ impl State {
     }
 
     /// Show the available actions, confirmation prompt or request status.
-    pub fn view(&self) -> Element<'_, Message> {
-        let mut body = column![].spacing(4);
+    pub fn view(&self, stars: config::Stars) -> Element<'_, Message> {
+        let symbol = svg(self.confirm.unwrap_or(Action::Shutdown).icon())
+            .width(38)
+            .height(38)
+            .style(|theme: &iced::Theme, _| svg::Style {
+                color: Some(theme.palette().primary),
+            });
+        let header =
+            stack![container(symbol).center_x(Fill).center_y(68)].push_under(stars::view(stars));
+        let mut body = column![header].spacing(10).align_x(Center);
         if self.busy {
-            body = body.push(text("Please wait…").size(14));
+            body = body.push(text("Please wait…").size(15).color(palette::MUTED));
         } else if let Some(action) = self.confirm {
             body = body
-                .push(text(format!("{}?", action.label())).size(16))
-                .push(text("Unsaved work may be lost.").size(14))
+                .push(text(format!("{}?", action.label())).size(21))
+                .push(
+                    text("Unsaved work may be lost.")
+                        .size(15)
+                        .color(palette::MUTED),
+                )
                 .push(
                     row![
-                        button("Cancel")
+                        button(text("Cancel").size(15).width(Fill).center())
+                            .padding(10)
+                            .width(Fill)
                             .style(button::subtle)
                             .on_press(Message::Cancel),
-                        button(action.label())
+                        button(text(action.label()).size(15).width(Fill).center())
+                            .padding(10)
+                            .width(Fill)
                             .style(button::danger)
                             .on_press(Message::Confirm(action))
                     ]
                     .spacing(8),
                 );
         } else {
+            let mut actions = column![].spacing(4);
             for (index, action) in ACTIONS.into_iter().enumerate() {
                 let selected = index == self.selected;
-                body = body.push(
-                    button(text(action.label()).size(15))
-                        .width(Fill)
-                        .padding([8, 12])
-                        .style(move |theme, status| {
-                            let mut style = button::subtle(theme, status);
-                            if selected {
-                                style.background = Some(palette::HOVER.into());
-                                style.text_color = theme.palette().primary;
-                            }
-                            style.border = border::rounded(7);
-                            style
-                        })
-                        .on_press(Message::Choose(action)),
+                let icon =
+                    svg(action.icon())
+                        .width(20)
+                        .height(20)
+                        .style(move |theme: &iced::Theme, _| svg::Style {
+                            color: selected.then_some(theme.palette().primary),
+                        });
+                actions = actions.push(
+                    button(
+                        row![icon, text(action.label()).size(15)]
+                            .spacing(12)
+                            .align_y(Center),
+                    )
+                    .width(Fill)
+                    .padding([10, 14])
+                    .style(move |theme, status| {
+                        let mut style = button::subtle(theme, status);
+                        if selected {
+                            style.background =
+                                Some(theme.extended_palette().primary.weak.color.into());
+                            style.border =
+                                border::rounded(10).width(1).color(theme.palette().primary);
+                        } else {
+                            style.border = border::rounded(10);
+                        }
+                        style.text_color = palette::TEXT;
+                        style
+                    })
+                    .on_press(Message::Choose(action)),
                 );
             }
+            body = body.push(text("Session").size(21)).push(actions);
             if let Some(error) = &self.error {
                 body = body.push(text(error).size(14).color(palette::ERROR));
             }
         }
         container(body)
-            .width(240)
-            .padding(10)
-            .style(|_| container::background(palette::PANEL).border(border::rounded(10)))
+            .width(280)
+            .padding(14)
+            .clip(true)
+            .style(|_| {
+                container::background(palette::PANEL.scale_alpha(0.92)).border(border::rounded(14))
+            })
             .into()
     }
 }

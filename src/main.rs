@@ -816,10 +816,10 @@ impl Shell {
                 Content::Session(state) => {
                     let panel = container(opaque(
                         state
-                            .view()
+                            .view(self.settings.stars)
                             .map(move |message| Message::Session(id, message)),
                     ))
-                    .padding(iced::Padding::new(4.).top(bar::HEIGHT as f32))
+                    .padding(iced::Padding::new(4.).top(bar::HEIGHT as f32 + 6.))
                     .align_right(iced::Fill);
                     return stack![backdrop(Message::ClosePopup(id)), panel].into();
                 }
