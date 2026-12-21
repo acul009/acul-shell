@@ -489,7 +489,11 @@ impl Shell {
         } else {
             outputs
         });
-        surfaces
+        if self.settings.sync_niri {
+            Task::batch([surfaces, self.sync_colors()])
+        } else {
+            surfaces
+        }
     }
 
     fn sync_colors(&mut self) -> Task<Message> {
