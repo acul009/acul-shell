@@ -3,6 +3,7 @@
 mod bar;
 mod ipc;
 mod launcher;
+mod session;
 mod tray;
 mod workspaces;
 
@@ -95,7 +96,12 @@ struct Popup {
     id: window::Id,
     parent: window::Id,
     opened: bool,
-    content: menu::State,
+    content: Content,
+}
+
+enum Content {
+    Tray(menu::State),
+    Session(session::State),
 }
 
 struct Launcher {
@@ -166,6 +172,9 @@ enum Message {
     Tray(Option<Arc<Client>>, Vec<tray::Item>),
     Activate(ActivateRequest),
     OpenMenu(window::Id, String),
+    OpenSession(window::Id),
+    Session(window::Id, session::Message),
+    ClosePopup(window::Id),
     Menu(window::Id, menu::Message),
     Done,
 }
@@ -202,6 +211,7 @@ impl Shell {
             }),
             self.menu.as_ref().map_or_else(Subscription::none, |menu| {
                 let id = menu.id;
+                let session = matches!(menu.content, Content::Session(_));
                 event::listen_with(|event, _, source| match event {
                     iced::Event::Keyboard(keyboard::Event::KeyPressed {
                         key: keyboard::Key::Named(key),
@@ -209,9 +219,13 @@ impl Shell {
                     }) => Some((source, key)),
                     _ => None,
                 })
-                .with(id)
-                .filter_map(|(id, (source, key))| {
-                    (source == id).then_some(Message::Menu(id, menu::Message::Key(key)))
+                .with((id, session))
+                .filter_map(|((id, session), (source, key))| {
+                    (source == id).then_some(if session {
+                        Message::Session(id, session::Message::Key(key))
+                    } else {
+                        Message::Menu(id, menu::Message::Key(key))
+                    })
                 })
             }),
             Subscription::run(bar::clock).map(Message::Clock),
@@ -234,7 +248,7 @@ impl Shell {
         ])
     }
 
-    fn open_menu(&mut self, parent: window::Id, address: String) -> Task<Message> {
+    fn open_menu(&mut self, parent: window::Id, address: Option<String>) -> Task<Message> {
         if self.launcher.is_some() || self.resolving.is_some() {
             return Task::none();
         }
@@ -250,24 +264,29 @@ impl Shell {
             return Task::none();
         };
         let id = window::Id::unique();
-        let Some(client) = self.tray.clone() else {
-            return Task::none();
+        let (content, notify) = if let Some(address) = address {
+            let Some(client) = self.tray.clone() else {
+                return Task::none();
+            };
+            let Some(item) = self.items.iter().find(|item| item.address == address) else {
+                return Task::none();
+            };
+            let Some(path) = item.path.clone() else {
+                return Task::none();
+            };
+            let state = menu::State::new(address, path, item.menu.clone());
+            let notify = state
+                .start(client)
+                .map(move |message| Message::Menu(id, message));
+            (Content::Tray(state), notify)
+        } else {
+            (Content::Session(session::State::default()), Task::none())
         };
-        let Some(item) = self.items.iter().find(|item| item.address == address) else {
-            return Task::none();
-        };
-        let Some(path) = item.path.clone() else {
-            return Task::none();
-        };
-        let state = menu::State::new(address, path, item.menu.clone());
-        let notify = state
-            .start(client)
-            .map(move |message| Message::Menu(id, message));
         self.menu = Some(Popup {
             id,
             parent,
             opened: false,
-            content: state,
+            content,
         });
         Task::batch([overlay(id, output, "acul-shell-menu"), notify])
     }
@@ -395,7 +414,11 @@ impl Shell {
             Message::Tray(client, items) => {
                 self.tray = client;
                 self.items = items;
-                if let Some(Popup { content: menu, .. }) = self.menu.as_mut() {
+                if let Some(Popup {
+                    content: Content::Tray(menu),
+                    ..
+                }) = self.menu.as_mut()
+                {
                     let Some(item) = self.items.iter().find(|item| {
                         item.address == menu.address && item.path.as_ref() == Some(&menu.path)
                     }) else {
@@ -409,15 +432,36 @@ impl Shell {
                     return tray::activate(client, request);
                 }
             }
-            Message::OpenMenu(parent, address) => return self.open_menu(parent, address),
-            Message::Menu(id, menu::Message::Close) => {
+            Message::OpenSession(parent) => return self.open_menu(parent, None),
+            Message::Session(id, message) => {
+                if let Some(Popup {
+                    content: Content::Session(state),
+                    ..
+                }) = self.menu.as_mut().filter(|popup| popup.id == id)
+                {
+                    if matches!(
+                        message,
+                        session::Message::Key(keyboard::key::Named::Escape)
+                            | session::Message::Finished(Ok(()))
+                    ) {
+                        return self.close_menu();
+                    }
+                    return state
+                        .update(message)
+                        .map(move |message| Message::Session(id, message));
+                }
+            }
+            Message::OpenMenu(parent, address) => return self.open_menu(parent, Some(address)),
+            Message::ClosePopup(id) | Message::Menu(id, menu::Message::Close) => {
                 if self.menu.as_ref().is_some_and(|menu| menu.id == id) {
                     return self.close_menu();
                 }
             }
             Message::Menu(id, message) => {
-                if let Some(Popup { content: menu, .. }) =
-                    self.menu.as_mut().filter(|menu| menu.id == id)
+                if let Some(Popup {
+                    content: Content::Tray(menu),
+                    ..
+                }) = self.menu.as_mut().filter(|menu| menu.id == id)
                     && let Some(client) = self.tray.clone()
                 {
                     return menu
@@ -529,7 +573,19 @@ impl Shell {
             return stack![backdrop, panel].into();
         }
         if let Some(popup) = self.menu.as_ref().filter(|menu| menu.id == id) {
-            let menu = &popup.content;
+            let menu = match &popup.content {
+                Content::Tray(menu) => menu,
+                Content::Session(state) => {
+                    let panel = container(opaque(
+                        state
+                            .view()
+                            .map(move |message| Message::Session(id, message)),
+                    ))
+                    .padding(iced::Padding::new(4.).top(bar::HEIGHT as f32))
+                    .align_right(iced::Fill);
+                    return stack![backdrop(Message::ClosePopup(id)), panel].into();
+                }
+            };
 
             let icon = self
                 .items
@@ -578,7 +634,7 @@ mod tests {
             id,
             parent,
             opened: false,
-            content: menu::State::new("app".into(), "/Menu".into(), None),
+            content: Content::Tray(menu::State::new("app".into(), "/Menu".into(), None)),
         }
     }
 
@@ -699,6 +755,31 @@ mod tests {
         let _ = shell.update(Message::Unfocused(window::Id::unique()));
         assert!(shell.menu.is_some());
         let _ = shell.update(Message::Unfocused(id));
+        assert!(shell.menu.is_none());
+        assert!(shell.bars.contains_key(&parent));
+    }
+
+    #[test]
+    fn session_menu_works_without_a_tray_and_ignores_stale_replies() {
+        let mut shell = with_output();
+        let parent = *shell.bars.keys().next().expect("bar");
+        let _ = shell.update(Message::OpenSession(parent));
+        let id = shell.menu.as_ref().expect("session menu").id;
+        let _ = shell.update(Message::Opened(id));
+        let _ = shell.update(Message::Tray(None, Vec::new()));
+        let _ = shell.update(Message::Session(
+            window::Id::unique(),
+            session::Message::Finished(Ok(())),
+        ));
+        assert!(matches!(
+            shell.menu.as_ref().map(|popup| &popup.content),
+            Some(Content::Session(_))
+        ));
+        let _ = shell.view(id);
+        let _ = shell.update(Message::Session(
+            id,
+            session::Message::Key(keyboard::key::Named::Escape),
+        ));
         assert!(shell.menu.is_none());
         assert!(shell.bars.contains_key(&parent));
     }

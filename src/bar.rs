@@ -1,17 +1,23 @@
+//! Per-output status bar and Wayland input regions.
 use std::time::Duration;
 
 use chrono::{Datelike, Local, NaiveDateTime};
 use iced::futures::{SinkExt, Stream};
-use iced::widget::{button, container, row, scrollable, sensor, space, text};
+use iced::widget::{button, container, row, scrollable, sensor, space, svg, text};
 use iced::{Center, Element, Fill, Task, border, color, window};
 use iced_exwlshell::actions::RegionActionCB;
 use iced_wayland_subscriber::ExWlOutputInfo;
 
 use crate::{Message, tray};
 
+/// Logical height reserved on each display.
 pub const HEIGHT: u32 = 40;
 const INSET: i32 = 4;
+const SESSION_WIDTH: i32 = 44;
+const GAP: i32 = 4;
+const TRAY_END: i32 = INSET + SESSION_WIDTH + GAP;
 
+/// Wayland output identity and optional compositor name.
 #[derive(Clone, Debug)]
 pub struct Output {
     pub id: u32,
@@ -27,6 +33,7 @@ impl From<&ExWlOutputInfo> for Output {
     }
 }
 
+/// Layout measurements for one bar surface.
 #[derive(Default)]
 pub struct State {
     pub output: Option<Output>,
@@ -37,6 +44,7 @@ pub struct State {
     offset: f32,
 }
 
+/// Layout and scroll changes that affect hit testing or popup placement.
 #[derive(Debug, Clone, Copy)]
 pub enum Measurement {
     Bar(f32),
@@ -47,16 +55,19 @@ pub enum Measurement {
 }
 
 impl State {
+    /// Horizontal tray anchor in bar coordinates, accounting for scrolling.
     pub fn icon_x(&self, index: usize) -> Option<i32> {
-        let start = self.width? - INSET as f32 - self.right? + 12.;
+        let start = self.width? - TRAY_END as f32 - self.right? + 12.;
         let x = start + 30. * index as f32 - self.offset + 4.;
         Some(x.round().clamp(0., (self.width? - 20.).max(0.)) as i32)
     }
 
+    /// Whether this bar currently belongs to the given output.
     pub fn on(&self, id: u32) -> bool {
         self.output.as_ref().is_some_and(|o| o.id == id)
     }
 
+    /// Rebuild the input region only when a measured width changes.
     pub fn measure(&mut self, id: window::Id, measurement: Measurement) -> Task<Message> {
         let (slot, width) = match measurement {
             Measurement::Bar(w) => (&mut self.width, w),
@@ -95,13 +106,21 @@ impl State {
                 }
                 if right > 0
                     && let Err(e) = region.add(
-                        width as i32 - INSET - right,
+                        width as i32 - TRAY_END - right,
                         INSET,
                         right,
                         HEIGHT as i32 - 2 * INSET,
                     )
                 {
                     eprintln!("Tray input region: {e:?}");
+                }
+                if let Err(e) = region.add(
+                    width as i32 - INSET - SESSION_WIDTH,
+                    INSET,
+                    SESSION_WIDTH,
+                    HEIGHT as i32 - 2 * INSET,
+                ) {
+                    eprintln!("Session input region: {e:?}");
                 }
             }),
         })
@@ -114,6 +133,7 @@ fn centered(width: f32, center: f32) -> (i32, i32) {
     (left, right - left)
 }
 
+/// Initial local clock label before the first subscription event.
 pub fn now() -> String {
     format_clock(Local::now().naive_local())
 }
@@ -124,6 +144,7 @@ fn format_clock(time: NaiveDateTime) -> String {
     format!("{day} {}", time.format("%d.%m.%Y | %H:%M"))
 }
 
+/// Emit only changes to the displayed time.
 pub fn clock() -> impl Stream<Item = String> {
     iced::stream::channel(
         1,
@@ -164,16 +185,17 @@ fn workspace_buttons(workspaces: &[niri_ipc::Workspace]) -> Element<'_, Message>
         .padding([4, 3])
         .width(if workspace.idx >= 100 { 36 } else { 28 })
         .style(move |theme, status| {
-            if active {
+            let mut style = if active {
                 button::Style {
                     background: Some(color!(0xb4befe).into()),
                     text_color: color!(0x1e1e2e),
-                    border: border::rounded(7),
                     ..Default::default()
                 }
             } else {
                 button::subtle(theme, status)
-            }
+            };
+            style.border = style.border.rounded(7);
+            style
         })
         .on_press(Message::Focus(workspace.id))
         .into()
@@ -182,33 +204,39 @@ fn workspace_buttons(workspaces: &[niri_ipc::Workspace]) -> Element<'_, Message>
     pill(scrollable(buttons).horizontal())
 }
 
+fn side<'a>(
+    id: window::Id,
+    content: Option<Element<'a, Message>>,
+    measurement: fn(f32) -> Measurement,
+) -> Element<'a, Message> {
+    // Keep an empty side measurable so its old input region is cleared.
+    let empty = content.is_none();
+    let measure = move |size: iced::Size| {
+        Message::Measured(id, measurement(if empty { 0. } else { size.width }))
+    };
+    sensor(content.unwrap_or_else(|| space().width(1).height(1).into()))
+        .key(empty)
+        .on_show(measure)
+        .on_resize(measure)
+        .into()
+}
+
+/// Lay out the workspace strip and tray around the centered clock.
 pub fn view<'a>(
     id: window::Id,
     clock: &'a str,
     workspaces: &'a [niri_ipc::Workspace],
     items: &'a [tray::Item],
 ) -> Element<'a, Message> {
-    // Keep a measurable sensor when the last workspace disappears, to clear its input region.
-    let empty = workspaces.is_empty();
-    let content = if empty {
-        space().width(1).height(1).into()
-    } else {
-        workspace_buttons(workspaces)
-    };
-    let measure = move |size: iced::Size| {
-        Message::Measured(id, Measurement::Left(if empty { 0. } else { size.width }))
-    };
-    let left = sensor(content)
-        .key(empty)
-        .on_show(measure)
-        .on_resize(measure);
+    let left = side(
+        id,
+        (!workspaces.is_empty()).then(|| workspace_buttons(workspaces)),
+        Measurement::Left,
+    );
     let center = sensor(pill(text(clock).size(15)))
         .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
         .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
-    let empty = items.is_empty();
-    let content = if empty {
-        space().width(1).height(1).into()
-    } else {
+    let icons = (!items.is_empty()).then(|| {
         pill(
             scrollable(tray::view(id, items))
                 .horizontal()
@@ -216,21 +244,39 @@ pub fn view<'a>(
                     Message::Measured(id, Measurement::Offset(viewport.absolute_offset().x))
                 }),
         )
-    };
-    let measure = move |size: iced::Size| {
-        Message::Measured(id, Measurement::Right(if empty { 0. } else { size.width }))
-    };
-    let right = sensor(content)
-        .key(empty)
-        .on_show(measure)
-        .on_resize(measure);
+    });
+    let tray = side(id, icons, Measurement::Right);
+    let icon = svg(svg::Handle::from_memory(
+        include_bytes!("session.svg").as_slice(),
+    ))
+    .width(20)
+    .height(20);
+    let session = button(container(icon).center(Fill))
+        .padding(0)
+        .width(SESSION_WIDTH as f32)
+        .height((HEIGHT as i32 - 2 * INSET) as f32)
+        .style(|_, status| button::Style {
+            background: Some(
+                match status {
+                    button::Status::Hovered | button::Status::Pressed => color!(0x45475a),
+                    _ => color!(0x1e1e2e, 0.9),
+                }
+                .into(),
+            ),
+            border: border::rounded(10),
+            ..Default::default()
+        })
+        .on_press(Message::OpenSession(id));
+    let right = row![container(tray).align_right(Fill).clip(true), session]
+        .spacing(GAP as f32)
+        .width(Fill);
     sensor(
         row![
             container(left).width(Fill).clip(true),
             center,
-            container(right).align_right(Fill).clip(true)
+            container(right).width(Fill).clip(true)
         ]
-        .spacing(4)
+        .spacing(GAP as f32)
         .padding(INSET as u16)
         .width(Fill),
     )
@@ -270,13 +316,13 @@ mod tests {
             offset: 0.,
             ..Default::default()
         };
-        assert_eq!(state.icon_x(0), Some(1210));
-        assert_eq!(state.icon_x(1), Some(1240));
+        assert_eq!(state.icon_x(0), Some(1162));
+        assert_eq!(state.icon_x(1), Some(1192));
         let scrolled = State {
             offset: 30.,
             ..state
         };
-        assert_eq!(scrolled.icon_x(1), Some(1210));
+        assert_eq!(scrolled.icon_x(1), Some(1162));
     }
 
     #[test]
