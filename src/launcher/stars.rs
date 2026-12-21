@@ -97,8 +97,8 @@ impl canvas::Program<Message> for Stars {
             let time = state.elapsed.as_secs_f32();
             for (index, (x, y)) in STARS.into_iter().enumerate() {
                 let position = Point::new(frame.width() * x, frame.height() * y);
-                let angle = time * (1.25 + 0.11 * index as f32) + 2.4 * index as f32;
-                let pulse = (0.5 + 0.5 * angle.cos()).powi(3);
+                let angle = time * (1.5 + 0.13 * index as f32) + 2.4 * index as f32;
+                let pulse = (0.5 + 0.5 * angle.cos()).powi(2);
                 sparkle(frame, position, tint, pulse);
             }
         });
