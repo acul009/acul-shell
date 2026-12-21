@@ -97,10 +97,10 @@ impl Scheme {
     }
 }
 
-pub(crate) use sampling::analyze;
+pub(crate) use sampling::{Summary, analyze};
 
 mod sampling {
-    use super::{MAX_SPREAD, Rgb, Scheme};
+    use super::{MAX_SPREAD, Rgb, Scheme, luminance};
 
     const BINS: usize = 36;
 
@@ -121,12 +121,12 @@ mod sampling {
         }
     }
 
-    fn record(bins: &mut [Bin; BINS], pixel: Rgb) {
+    fn hue(pixel: Rgb) -> Option<f64> {
         let [r, g, b] = pixel;
         let high = r.max(g).max(b);
         let spread = high - r.min(g).min(b);
-        if spread < 40 {
-            return;
+        if spread == 0 {
+            return None;
         }
         let [r, g, b] = pixel.map(f64::from);
         let delta = f64::from(spread);
@@ -137,7 +137,12 @@ mod sampling {
         } else {
             (r - g) / delta + 4.
         };
-        let bin = ((sector * 60.).rem_euclid(360.) / 10.) as usize;
+        Some((sector * 60.).rem_euclid(360.))
+    }
+
+    fn record(bins: &mut [Bin; BINS], pixel: Rgb, spread: u8) {
+        let Some(hue) = hue(pixel) else { return };
+        let bin = (hue / 10.) as usize;
         bins[bin].add(Bin {
             count: 1,
             spread: u32::from(spread.min(MAX_SPREAD)),
@@ -153,7 +158,19 @@ mod sampling {
         start + jitter % (boundary(index + 1) - start)
     }
 
-    pub(crate) fn analyze(pixels: &image::RgbaImage) -> Scheme {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[non_exhaustive]
+    pub(crate) struct Summary {
+        pub(crate) scheme: Scheme,
+        pub(crate) seed: Option<Rgb>,
+        pub(crate) hue: Option<f64>,
+        pub(crate) brightness: f64,
+        pub(crate) saturation: f64,
+    }
+
+    pub(crate) fn analyze(pixels: &image::RgbaImage) -> Summary {
+        let mut brightness = 0.;
+        let mut saturation = 0.;
         let mut bins = [Bin::default(); BINS];
         let mut opaque = 0;
         for y in 0..pixels.height().min(128) {
@@ -164,7 +181,13 @@ mod sampling {
                 let [r, g, b, a] = pixels.get_pixel(px, py).0;
                 if a == 255 {
                     opaque += 1;
-                    record(&mut bins, [r, g, b]);
+                    let high = r.max(g).max(b);
+                    let spread = high - r.min(g).min(b);
+                    brightness += luminance([r, g, b]);
+                    saturation += f64::from(spread) / f64::from(high.max(1));
+                    if spread >= 40 {
+                        record(&mut bins, [r, g, b], spread);
+                    }
                 }
             }
         }
@@ -186,14 +209,19 @@ mod sampling {
                 rank = score;
             }
         }
-        best.map(|group| {
-            Scheme::from_seed(
-                group
-                    .sums
-                    .map(|sum| ((sum + group.count / 2) / group.count) as u8),
-            )
-        })
-        .unwrap_or_default()
+        let seed = best.map(|group| {
+            group
+                .sums
+                .map(|sum| ((sum + group.count / 2) / group.count) as u8)
+        });
+        let count = f64::from(opaque.max(1));
+        Summary {
+            scheme: seed.map(Scheme::from_seed).unwrap_or_default(),
+            seed,
+            hue: seed.and_then(hue),
+            brightness: brightness / count,
+            saturation: saturation / count,
+        }
     }
 }
 
@@ -201,6 +229,23 @@ mod sampling {
 mod tests {
     use super::{ON_SAGE, SAGE, Scheme, TEXT, analyze, contrast, rgb};
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn summary_includes_neutrals_but_ignores_transparent_pixels() {
+        let mut pixels = RgbaImage::new(3, 1);
+        pixels.put_pixel(0, 0, Rgba([255, 255, 255, 255]));
+        pixels.put_pixel(1, 0, Rgba([0, 0, 0, 255]));
+        pixels.put_pixel(2, 0, Rgba([0, 255, 0, 0]));
+        let gray = analyze(&pixels);
+        assert_eq!(gray.hue, None);
+        assert_eq!(gray.saturation, 0.);
+        assert_eq!(gray.brightness, 0.5);
+        pixels.put_pixel(1, 0, Rgba([90, 0, 0, 255]));
+        let red = analyze(&pixels);
+        assert_eq!(red.seed, Some([90, 0, 0]));
+        assert_eq!(red.hue, Some(0.));
+        assert_eq!(red.saturation, 0.5);
+    }
 
     #[test]
     fn muted_slate_backdrop_leaves_room_for_the_accent() {
@@ -211,7 +256,7 @@ mod tests {
                 Rgba([195, 106, 107, 255])
             }
         });
-        assert_eq!(analyze(&pixels), Scheme::from_seed([195, 106, 107]));
+        assert_eq!(analyze(&pixels).scheme, Scheme::from_seed([195, 106, 107]));
     }
 
     #[test]
@@ -219,16 +264,16 @@ mod tests {
         let sage = Scheme::default();
         assert_eq!(sage.primary(), rgb(SAGE));
         assert!(sage.readable());
-        assert_eq!(analyze(&RgbaImage::new(0, 0)), sage);
+        assert_eq!(analyze(&RgbaImage::new(0, 0)).scheme, sage);
         let mut pixels = RgbaImage::from_pixel(10, 10, Rgba([80, 80, 80, 255]));
-        assert_eq!(analyze(&pixels), sage);
+        assert_eq!(analyze(&pixels).scheme, sage);
         pixels.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
-        assert_eq!(analyze(&pixels), sage);
+        assert_eq!(analyze(&pixels).scheme, sage);
         pixels.put_pixel(1, 0, Rgba([255, 0, 0, 255]));
-        assert_ne!(analyze(&pixels), sage);
+        assert_ne!(analyze(&pixels).scheme, sage);
         pixels.fill(0);
         pixels.put_pixel(0, 0, Rgba([255, 0, 0, 254]));
-        assert_eq!(analyze(&pixels), sage);
+        assert_eq!(analyze(&pixels).scheme, sage);
     }
 
     #[test]
@@ -240,7 +285,7 @@ mod tests {
                 _ => [0, 0, 255, 255],
             })
         });
-        assert_eq!(analyze(&pixels), Scheme::from_seed([255, 2, 2]));
+        assert_eq!(analyze(&pixels).scheme, Scheme::from_seed([255, 2, 2]));
     }
 
     #[test]
@@ -255,7 +300,7 @@ mod tests {
                     [4, 8, 66, 255]
                 })
             });
-            assert_eq!(analyze(&pixels), Scheme::from_seed([4, 8, 66]));
+            assert_eq!(analyze(&pixels).scheme, Scheme::from_seed([4, 8, 66]));
         }
     }
 

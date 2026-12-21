@@ -3,6 +3,7 @@ mod files;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iced::widget::{container, image, space};
@@ -33,6 +34,7 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     Poll,
+    Warmed(u64, bool),
     Decoded(u64, files::Decoded),
     Failed(u64, Option<PathBuf>),
     Allocated(
@@ -206,6 +208,8 @@ impl State {
 
 #[derive(Default)]
 struct Rotation {
+    catalog: Arc<Mutex<files::Catalog>>,
+    warming: bool,
     source: Option<config::Background>,
     current: Option<(image::Allocation, palette::Presentation)>,
     cursor: Option<PathBuf>,
@@ -222,6 +226,12 @@ impl Rotation {
         now: Instant,
     ) -> Task<Message> {
         if self.source.as_ref() != source {
+            if self.source.as_ref().map(config::Background::directory)
+                != source.map(config::Background::directory)
+            {
+                self.catalog = Arc::default();
+            }
+            self.warming = false;
             self.generation += 1;
             self.pending = None;
             self.next = None;
@@ -244,13 +254,29 @@ impl Rotation {
             }
             return Task::none();
         }
-        if !ready || self.next.is_some_and(|next| now < next) {
+        let waiting = self.next.is_some_and(|next| now < next);
+        if !ready || (waiting && !self.warming) {
             return Task::none();
         }
         // A directory change invalidates the reply but cannot stop a blocking decode.
         let Ok(permit) = picture::DECODER.try_acquire() else {
             return Task::none();
         };
+        let catalog = self.catalog.clone();
+        if waiting {
+            self.warming = false;
+            let generation = self.generation;
+            return Task::future(async move {
+                let more = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    catalog.lock().is_ok_and(|mut cache| cache.warm_one())
+                })
+                .await
+                .unwrap_or(false);
+                Message::Warmed(generation, more)
+            });
+        }
+        self.warming = true;
         self.pending = Some(now);
         self.generation += 1;
         let generation = self.generation;
@@ -259,7 +285,10 @@ impl Rotation {
         Task::future(async move {
             match tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                files::next(&directory, after.as_deref())
+                catalog
+                    .lock()
+                    .expect("decoder owns the catalog")
+                    .next(&directory, after.as_deref())
             })
             .await
             {
@@ -277,6 +306,12 @@ impl Rotation {
     }
 
     fn update(&mut self, message: Message, now: Instant) -> Task<Message> {
+        if let Message::Warmed(generation, more) = message
+            && generation == self.generation
+        {
+            self.warming = more;
+            return Task::none();
+        }
         if self.pending.is_none() {
             return Task::none();
         }
