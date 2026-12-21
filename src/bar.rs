@@ -13,10 +13,10 @@ use niri_ipc::Workspace;
 
 use crate::{Menu, Message, palette, tray};
 
-/// Logical height reserved on each display.
-pub const HEIGHT: u32 = 40;
 const INSET: i32 = 4;
-const BOX_SIZE: i32 = HEIGHT as i32 - 2 * INSET;
+const BOX_SIZE: i32 = 32;
+/// Reserve through the bottom edge of the boxes. Niri owns the gap below.
+pub const HEIGHT: u32 = (INSET + BOX_SIZE) as u32;
 const PADDING: i32 = 4;
 /// Space inside each bar box after equal padding on all four sides.
 pub const CONTENT_SIZE: i32 = BOX_SIZE - 2 * PADDING;
@@ -313,7 +313,7 @@ impl State {
                 container(right).width(Fill).clip(true)
             ]
             .spacing(GAP as f32)
-            .padding(INSET as u16)
+            .padding(iced::Padding::new(INSET as f32).bottom(0))
             .width(Fill),
         )
         .on_show(move |s| Message::Measured(id, Measurement::Bar(s.width)))
