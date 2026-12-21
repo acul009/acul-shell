@@ -287,7 +287,7 @@ impl State {
                         .size(14)
                         .color(palette::MUTED)
                         .width(LABEL_WIDTH)
-                        .align_x(iced::Right),
+                        .align_x(iced::Left),
                     svg(moon).width(ICON_SIZE as f32).height(ICON_SIZE as f32),
                     text(&clock.time)
                         .size(18)
