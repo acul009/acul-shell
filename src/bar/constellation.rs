@@ -1,15 +1,15 @@
 //! One fixed hit target per workspace, independent of the star's visual size.
 use std::time::{Duration, Instant};
 
-use iced::widget::{button, container, pin, row, space, stack, svg, text, tooltip};
+use iced::widget::{button, container, hover, pin, row, space, stack, svg, text};
 use iced::{Element, Fill, border};
 use niri_ipc::Workspace;
 
 use super::CONTENT_SIZE;
 use crate::{Message, palette};
 
-const STEP: f32 = 30.;
-const MID: f32 = CONTENT_SIZE as f32 / 2.;
+const STEP: f32 = CONTENT_SIZE as f32;
+const MID: f32 = STEP / 2.;
 const TRAVEL: Duration = Duration::from_millis(250);
 
 pub(super) struct Motion {
@@ -31,9 +31,9 @@ impl Motion {
                 motion.sample = motion.sample.max(now);
                 motion.position()
             }
-            None => center(from),
+            None => center(from, false),
         };
-        let to = center(to);
+        let to = center(to, false);
         (from != to).then_some(Self {
             from,
             to,
@@ -56,8 +56,10 @@ impl Motion {
     }
 }
 
-fn center(index: usize) -> (f32, f32) {
-    let y = if index.is_multiple_of(2) {
+fn center(index: usize, single: bool) -> (f32, f32) {
+    let y = if single {
+        MID
+    } else if index.is_multiple_of(2) {
         MID - 2.
     } else {
         MID + 2.
@@ -67,13 +69,16 @@ fn center(index: usize) -> (f32, f32) {
 
 fn star_size(workspace: &Workspace) -> f32 {
     if workspace.active_window_id.is_some() {
-        15.
+        16.
+    } else if workspace.is_active {
+        12.
     } else {
-        9.
+        10.
     }
 }
 
 pub(super) fn view(workspaces: &[Workspace], halo: Option<(f32, f32)>) -> Element<'_, Message> {
+    let single = workspaces.len() == 1;
     let star = svg::Handle::from_memory(include_bytes!("star.svg").as_slice());
     let mut scene = stack![
         space()
@@ -95,7 +100,7 @@ pub(super) fn view(workspaces: &[Workspace], halo: Option<(f32, f32)>) -> Elemen
         scene = scene.push(pin(links).x(STEP / 2.).y(MID - 2.));
     }
     if let Some(active) = workspaces.iter().position(|workspace| workspace.is_active) {
-        let (x, y) = halo.unwrap_or_else(|| center(active));
+        let (x, y) = halo.unwrap_or_else(|| center(active, single));
         let halo = svg(svg::Handle::from_memory(
             include_bytes!("halo.svg").as_slice(),
         ))
@@ -120,38 +125,38 @@ pub(super) fn view(workspaces: &[Workspace], halo: Option<(f32, f32)>) -> Elemen
                         palette::TEXT
                     }),
                 });
-        let mut target = stack![
+        let star = stack![
             space().width(STEP).height(CONTENT_SIZE as f32),
             pin(glyph)
                 .x((STEP - size) / 2.)
-                .y(center(index).1 - size / 2.)
+                .y(center(index, single).1 - size / 2.)
         ];
-        if workspace.is_urgent {
-            target = target.push(pin(text("!").size(12).color(palette::ERROR)).x(24.));
-        }
-        let button = button(target)
-            .padding(0)
-            .style(|_, status| button::Style {
-                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                    .then_some(palette::TEXT.scale_alpha(0.13).into()),
-                border: border::rounded(7),
-                ..Default::default()
-            })
-            .on_press(Message::Focus(workspace.id));
-        tooltip(
-            button,
-            container(text(workspace.idx.to_string()).size(12))
-                .padding([1, 4])
-                .style(|_| {
-                    container::background(palette::HOVER)
-                        .color(palette::TEXT)
-                        .border(border::rounded(4))
-                }),
-            tooltip::Position::Right,
+        // Keep the index inside its own hit target so it never covers a neighbor.
+        let badge = container(
+            text(workspace.idx.to_string()).size(if workspace.idx >= 100 { 10 } else { 13 }),
         )
-        .padding(0)
-        .snap_within_viewport(true)
-        .into()
+        .center(STEP)
+        .style(move |theme: &iced::Theme| {
+            let color = if active {
+                theme.palette().primary
+            } else {
+                palette::TEXT
+            };
+            container::background(palette::HOVER).color(color).border(
+                border::rounded(7)
+                    .width(1)
+                    .color(color.scale_alpha(if active { 0.6 } else { 0.15 })),
+            )
+        });
+        let mut target = stack![hover(star, badge)];
+        if workspace.is_urgent {
+            target = target.push(pin(text("!").size(10).color(palette::ERROR)).x(STEP - 5.));
+        }
+        button(target)
+            .padding(0)
+            .style(|_, _| button::Style::default())
+            .on_press(Message::Focus(workspace.id))
+            .into()
     }))
     .height(Fill);
     scene.push(buttons).into()
@@ -185,11 +190,11 @@ mod tests {
         bar.transition(&strip(1), &strip(2), start);
         bar.tick(half);
         bar.tick(start);
-        assert_eq!(bar.motion.as_ref().unwrap().position(), (30., 12.));
+        assert_eq!(bar.motion.as_ref().unwrap().position(), (24., 12.));
         bar.transition(&strip(2), &strip(1), half);
-        assert_eq!(bar.motion.as_ref().unwrap().position(), (30., 12.));
+        assert_eq!(bar.motion.as_ref().unwrap().position(), (24., 12.));
         bar.tick(half + Duration::from_millis(125));
-        assert_eq!(bar.motion.as_ref().unwrap().position(), (22.5, 11.));
+        assert_eq!(bar.motion.as_ref().unwrap().position(), (18., 11.));
         bar.tick(half + Duration::from_secs(30));
         assert!(!bar.animating());
     }
@@ -234,7 +239,8 @@ mod tests {
         ws.active_window_id = None;
         assert!(star_size(&ws) < occupied);
         let _ = view(std::slice::from_ref(&ws), None);
-        assert_eq!(center(0), (15., 10.));
-        assert_eq!(center(1), (45., 14.));
+        assert_eq!(center(0, true), (12., 12.));
+        assert_eq!(center(0, false), (12., 10.));
+        assert_eq!(center(1, false), (36., 14.));
     }
 }
