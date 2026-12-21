@@ -160,8 +160,7 @@ impl State {
             .clip(true)
             .width(328)
             .style(|_| {
-                // Two-bit Wayland alpha rounds opacity above 5/6 to fully opaque.
-                container::background(palette::PANEL.scale_alpha(0.82)).border(border::rounded(14))
+                container::background(palette::PANEL.scale_alpha(0.92)).border(border::rounded(14))
             })
             .into()
     }
