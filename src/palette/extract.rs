@@ -92,10 +92,8 @@ impl Scheme {
     }
 }
 
-#[cfg(test)]
 pub(crate) use sampling::analyze;
 
-#[cfg(test)]
 mod sampling {
     use super::{MAX_SPREAD, Rgb, Scheme};
 

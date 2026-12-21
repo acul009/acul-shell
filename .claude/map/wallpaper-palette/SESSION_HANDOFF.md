@@ -10,7 +10,7 @@ Read [the plan](MAP_PLAN.md), then start with the first pending phase if any.
 
 1. [Extraction and contrast](MAP_PHASE_1.md) — verified
 2. [Dynamic themes and niri](MAP_PHASE_2.md) — verified
-3. [Native pairing](MAP_PHASE_3.md) — pending
+3. [Native pairing](MAP_PHASE_3.md) — verified
 4. [External tracking](MAP_PHASE_4.md) — pending
 5. [Optional Alacritty export](MAP_PHASE_5.md) — pending
 6. [Visual and performance verification](MAP_PHASE_6.md) — pending
@@ -32,3 +32,7 @@ All 112 tests including ignored checks passed, as did format, all-target check, 
 ### Phase 2
 
 113 tests passed including niri validation. Format, all-target check, strict Clippy and diff checks passed. Shell consumers use the validated foreground and selection tint. External and native sources still use stem inputs until migrated.
+
+### Phase 3
+
+All 114 tests passed with ignored checks, formatting, Clippy, diff and all-target check. A shared permit bounds decodes. Native allocations and their derived presentation are stored together. Real renderer integration follows in phase 6.

@@ -8,6 +8,7 @@ mod ipc;
 mod launcher;
 mod niri;
 mod palette;
+mod picture;
 mod session;
 mod sky;
 mod tray;

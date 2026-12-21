@@ -11,7 +11,7 @@ use iced_exwlshell::reexport::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, NewLayerShellSettings, OutputOption,
 };
 
-use crate::{bar, config, palette, wallpaper};
+use crate::{bar, config, palette, picture};
 
 const RETRY: Duration = Duration::from_secs(5);
 
@@ -32,9 +32,13 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     Poll,
-    Decoded(u64, PathBuf, image::Handle),
+    Decoded(u64, files::Decoded),
     Failed(u64, Option<PathBuf>),
-    Allocated(u64, PathBuf, Result<image::Allocation, image::Error>),
+    Allocated(
+        u64,
+        palette::Scheme,
+        Result<image::Allocation, image::Error>,
+    ),
 }
 
 impl State {
@@ -175,13 +179,17 @@ impl State {
     }
 
     pub fn presentation(&self) -> &palette::Presentation {
-        &self.rotation.presentation
+        self.rotation
+            .current
+            .as_ref()
+            .map(|(_, presentation)| presentation)
+            .unwrap_or_else(|| palette::fallback())
     }
 
     pub fn view(&self) -> Element<'_, crate::Message> {
         let content: Element<'_, crate::Message> = match &self.rotation.current {
             None => space().into(),
-            Some((_, allocation)) => {
+            Some((allocation, _)) => {
                 let size = allocation.size();
                 responsive(move |available| {
                     let width = size.width.min((available.width as u32).max(1));
@@ -215,10 +223,8 @@ impl State {
 
 #[derive(Default)]
 struct Rotation {
-    presentation: palette::Presentation,
-    decoder: std::sync::Arc<tokio::sync::Mutex<()>>,
     source: Option<config::Background>,
-    current: Option<(PathBuf, image::Allocation)>,
+    current: Option<(image::Allocation, palette::Presentation)>,
     cursor: Option<PathBuf>,
     generation: u64,
     pending: Option<Instant>,
@@ -240,7 +246,6 @@ impl Rotation {
             self.source = source.cloned();
             if source.is_none() {
                 self.current = None;
-                self.presentation = palette::Presentation::default();
             }
         }
         let Some(source) = source else {
@@ -260,7 +265,7 @@ impl Rotation {
             return Task::none();
         }
         // A directory change invalidates the reply but cannot stop a blocking decode.
-        let Ok(permit) = self.decoder.clone().try_lock_owned() else {
+        let Ok(permit) = picture::DECODER.try_acquire() else {
             return Task::none();
         };
         self.pending = Some(now);
@@ -275,7 +280,7 @@ impl Rotation {
             })
             .await
             {
-                Ok(Ok((path, handle))) => Message::Decoded(generation, path, handle),
+                Ok(Ok(decoded)) => Message::Decoded(generation, decoded),
                 Ok(Err(error)) => {
                     eprintln!("Wallpaper: {error}");
                     Message::Failed(generation, error.resume_after().map(PathBuf::from))
@@ -293,21 +298,27 @@ impl Rotation {
             return Task::none();
         }
         match message {
-            Message::Decoded(generation, path, handle) if generation == self.generation => {
-                self.cursor = Some(path.clone());
+            Message::Decoded(
+                generation,
+                files::Decoded {
+                    path,
+                    handle,
+                    scheme,
+                },
+            ) if generation == self.generation => {
+                self.cursor = Some(path);
                 return image::allocate(handle)
-                    .map(move |result| Message::Allocated(generation, path.clone(), result));
+                    .map(move |result| Message::Allocated(generation, scheme, result));
             }
             Message::Failed(generation, resume) if generation == self.generation => {
                 if resume.is_some() {
                     self.cursor = resume;
                 }
             }
-            Message::Allocated(generation, path, result) if generation == self.generation => {
+            Message::Allocated(generation, scheme, result) if generation == self.generation => {
                 match result {
                     Ok(allocation) => {
-                        self.presentation = palette::Presentation::new(wallpaper::accent(&path));
-                        self.current = Some((path, allocation));
+                        self.current = Some((allocation, palette::Presentation::new(scheme)));
                         self.pending = None;
                         self.next = self.source.as_ref().map(|source| now + source.interval());
                         return Task::none();
@@ -325,6 +336,7 @@ impl Rotation {
 
 #[cfg(test)]
 mod tests {
+    static WORKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::{Message, RETRY, Rotation, State};
     use crate::{bar, config};
     use std::collections::HashSet;
@@ -332,6 +344,7 @@ mod tests {
 
     #[test]
     fn hotplug_and_disable_remove_only_owned_surfaces() {
+        let _worker = WORKER.lock().unwrap();
         let settings = config::Background::fixture();
         let outputs = [(1, "DP-1".to_owned()), (2, "DP-2".to_owned())];
         let mut state = State::default();
@@ -382,7 +395,26 @@ mod tests {
     }
 
     #[test]
+    fn failed_and_stale_allocations_never_publish_the_candidate() {
+        let now = Instant::now();
+        let mut rotation = Rotation {
+            pending: Some(now),
+            generation: 2,
+            ..Rotation::default()
+        };
+        let scheme = crate::palette::Scheme::from_seed([72, 179, 218]);
+        let failed =
+            |id| Message::Allocated(id, scheme, Err(iced::widget::image::Error::OutOfMemory));
+        let _ = rotation.update(failed(1), now);
+        assert_eq!(rotation.pending, Some(now));
+        let _ = rotation.update(failed(2), now);
+        assert!(rotation.current.is_none());
+        assert_eq!(rotation.next, Some(now + RETRY));
+    }
+
+    #[test]
     fn stale_workers_and_timeouts_cannot_advance_rotation() {
+        let _worker = WORKER.lock().unwrap();
         let settings = config::Background::fixture();
         let mut rotation = Rotation::default();
         let start = Instant::now();
