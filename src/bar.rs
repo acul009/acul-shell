@@ -277,22 +277,20 @@ impl State {
             Measurement::Left,
         );
         const LABEL_WIDTH: f32 = 110.;
-        const LABEL_PADDING: f32 = 11.;
-        // Centering within a left-padded slot nudges the date 2 px toward the moon.
-        let date = container(
-            text(&clock.date)
-                .wrapping(text::Wrapping::None)
-                .size(14)
-                .color(palette::MUTED),
-        )
-        .padding(iced::Padding::ZERO.left(4))
-        .center_x(LABEL_WIDTH);
+        // Move both labels 2 px toward the moon without changing the box width.
+        const OUTER_PADDING: f32 = 13.;
+        const MOON_GAP: f32 = 9.;
         let center = sensor(
             menu_button(
                 id,
                 Menu::Calendar,
                 row![
-                    date,
+                    text(&clock.date)
+                        .wrapping(text::Wrapping::None)
+                        .size(14)
+                        .color(palette::MUTED)
+                        .width(LABEL_WIDTH)
+                        .align_x(Center),
                     svg(moon).width(ICON_SIZE as f32).height(ICON_SIZE as f32),
                     text(&clock.time)
                         .size(18)
@@ -303,10 +301,10 @@ impl State {
                         .width(LABEL_WIDTH)
                         .align_x(Center)
                 ]
-                .spacing(LABEL_PADDING)
+                .spacing(MOON_GAP)
                 .align_y(Center),
             )
-            .padding([PADDING as f32, LABEL_PADDING]),
+            .padding([PADDING as f32, OUTER_PADDING]),
         )
         .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
         .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
