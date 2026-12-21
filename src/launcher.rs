@@ -313,7 +313,9 @@ impl State {
         .max_width(850)
         .max_height(456)
         .style(|theme| {
-            container::background(palette::PANEL.scale_alpha(0.85)).border(
+            // Over the 46% dim layer this stays below the 5/6 threshold
+            // where two-bit Wayland alpha rounds to fully opaque.
+            container::background(palette::PANEL.scale_alpha(0.68)).border(
                 border::rounded(18)
                     .width(1)
                     .color(theme.palette().primary.scale_alpha(0.26)),
