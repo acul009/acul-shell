@@ -1,5 +1,7 @@
 # Wallpaper palette
 
+
+**Scope update.** After phase 4 the user retired wpaperd support. The final implementation uses native rotation only and shares one wallpaper across displays. The original external tracking and focus-specific checks below are historical. See SESSION_HANDOFF.md for actual validation.
 ## Goal and boundaries
 
 Generate a coordinated accent family from the actual wallpaper. Keep Kanagawa Dragon panels, text and semantic colors stable. Prefer small built-in Rust using existing dependencies. Compare mature Rust alternatives and actual tool implementations before finalizing. Niche crates are excluded. No new dependency without explicit approval. No external runtime generator, persistent cache, shell installation, daemon changes, live config edits, editor theming or full ANSI recoloring. Keep local tracking.

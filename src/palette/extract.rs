@@ -72,7 +72,12 @@ impl Scheme {
         // Test the actual rounded bytes that will reach the renderer and exports.
         for step in 0..=32 {
             let weight = f64::from(step) / 32.;
-            let primary = muted.map(|c| (c + (255. - c) * weight).round() as u8);
+            let rounded = muted.map(|c| (c + (255. - c) * weight).round() as u8);
+            // Half-step rounding can widen the spread by one and make a
+            // published color change when the export is read back.
+            let [r, g, b] = rounded;
+            let cap = r.min(g).min(b).saturating_add(MAX_SPREAD);
+            let primary = rounded.map(|c| c.min(cap));
             let scheme = Self::roles(primary);
             if scheme.readable() {
                 return scheme;

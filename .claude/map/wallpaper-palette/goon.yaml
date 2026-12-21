@@ -26,7 +26,9 @@ key_files:
   - AGENTS.md
   - Cargo.toml
   - src/palette.rs
-  - src/wallpaper.rs
+  - src/palette/extract.rs
+  - src/picture.rs
+  - src/export.rs
   - src/background/files.rs
   - src/background.rs
   - src/main.rs

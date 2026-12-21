@@ -278,6 +278,20 @@ mod tests {
     use Destination::{Alacritty, Niri};
 
     #[test]
+    fn generated_palettes_survive_round_trips_in_both_formats() {
+        for r in (0..=255).step_by(17) {
+            for g in (0..=255).step_by(17) {
+                for b in (0..=255).step_by(17) {
+                    let scheme = Scheme::from_seed([r, g, b]);
+                    let target = Target::Active(scheme);
+                    assert!(managed_terminal(&Alacritty.render(target)), "{scheme:?}");
+                    assert!(crate::niri::managed(&Niri.render(target)), "{scheme:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn terminal_only_exports_cursor_and_selection() {
         let scheme = Scheme::default();
         let content = Alacritty.render(Target::Active(scheme));

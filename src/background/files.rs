@@ -119,6 +119,22 @@ mod tests {
     }
 
     #[test]
+    fn renaming_identical_pixels_cannot_change_the_palette() {
+        with_folder(|dir| {
+            let file = dir.join("cpu_city.png");
+            RgbImage::from_pixel(10, 10, Rgb([195, 106, 107]))
+                .save(&file)
+                .unwrap();
+            let first = next(dir, None).unwrap();
+            fs::rename(file, dir.join("nord_buildings.png")).unwrap();
+            let second = next(dir, None).unwrap();
+            assert_ne!(first.path, second.path);
+            assert_eq!(first.scheme, second.scheme);
+            assert_ne!(first.scheme, crate::palette::Scheme::default());
+        });
+    }
+
+    #[test]
     fn replaced_file_supplies_new_pixels_and_a_fresh_handle() {
         with_folder(|dir| {
             let path = dir.join("image.png");
