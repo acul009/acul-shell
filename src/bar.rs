@@ -11,7 +11,7 @@ use iced_exwlshell::actions::RegionActionCB;
 use iced_wayland_subscriber::ExWlOutputInfo;
 use niri_ipc::Workspace;
 
-use crate::{Menu, Message, palette, tray};
+use crate::{Menu, Message, controls, palette, tray};
 
 const INSET: i32 = 4;
 const BOX_SIZE: i32 = 32;
@@ -22,7 +22,8 @@ const PADDING: i32 = 4;
 pub const CONTENT_SIZE: i32 = BOX_SIZE - 2 * PADDING;
 pub const ICON_SIZE: i32 = 20;
 const GAP: i32 = 4;
-const TRAY_END: i32 = INSET + BOX_SIZE + GAP;
+const CONTROLS_END: i32 = INSET + BOX_SIZE + GAP;
+const TRAY_END: i32 = CONTROLS_END + controls::WIDTH + GAP;
 
 /// Wayland output identity and optional compositor name.
 #[derive(Clone, Debug)]
@@ -158,6 +159,14 @@ impl State {
                 {
                     eprintln!("Tray input region: {e:?}");
                 }
+                if let Err(e) = region.add(
+                    width as i32 - CONTROLS_END - controls::WIDTH,
+                    INSET,
+                    controls::WIDTH,
+                    BOX_SIZE,
+                ) {
+                    eprintln!("Controls input region: {e:?}");
+                }
                 if let Err(e) =
                     region.add(width as i32 - INSET - BOX_SIZE, INSET, BOX_SIZE, BOX_SIZE)
                 {
@@ -267,6 +276,7 @@ impl State {
         workspaces: &'a [Workspace],
         items: &'a [tray::Item],
         moon: svg::Handle,
+        controls: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let left = side(
             id,
@@ -325,9 +335,13 @@ impl State {
         .height(ICON_SIZE as f32);
         let session =
             menu_button(id, Menu::Session, container(icon).center(Fill)).width(BOX_SIZE as f32);
-        let right = row![container(tray).align_right(Fill).clip(true), session]
-            .spacing(GAP as f32)
-            .width(Fill);
+        let right = row![
+            container(tray).align_right(Fill).clip(true),
+            pill(controls),
+            session
+        ]
+        .spacing(GAP as f32)
+        .width(Fill);
         sensor(
             row![
                 container(left).width(Fill).clip(true),
@@ -375,13 +389,13 @@ mod tests {
             offset: 0.,
             ..Default::default()
         };
-        assert_eq!(state.icon_x(0), Some(1184));
-        assert_eq!(state.icon_x(1), Some(1214));
+        assert_eq!(state.icon_x(0), Some(1148));
+        assert_eq!(state.icon_x(1), Some(1178));
         let scrolled = State {
             offset: 30.,
             ..state
         };
-        assert_eq!(scrolled.icon_x(1), Some(1184));
+        assert_eq!(scrolled.icon_x(1), Some(1148));
     }
 
     #[test]

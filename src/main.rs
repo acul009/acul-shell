@@ -6,12 +6,12 @@ mod background;
 mod bar;
 mod calendar;
 mod config;
+mod controls;
 mod export;
 mod ipc;
 mod launcher;
 mod niri;
-#[cfg(test)]
-mod notifications;
+pub mod notifications;
 mod palette;
 mod picture;
 mod session;
@@ -109,6 +109,8 @@ struct Shell {
     workspaces: workspaces::Snapshot,
     tray: Option<Arc<Client>>,
     items: Vec<tray::Item>,
+    notices: Arc<notifications::Snapshot>,
+    notification_client: Option<notifications::Client>,
     menu: Option<Popup>,
     cancelled: HashSet<window::Id>,
     resolving: Option<window::Id>,
@@ -120,18 +122,21 @@ struct Popup {
     id: window::Id,
     parent: window::Id,
     opened: bool,
+    associated: bool,
     content: Content,
 }
 
 #[derive(Debug, Clone)]
 enum Menu {
     Tray(String),
+    Notifications,
     Session,
     Calendar,
 }
 
 enum Content {
     Calendar(calendar::State),
+    Notifications,
     Tray(menu::State),
     Session(session::State),
 }
@@ -208,6 +213,7 @@ enum Message {
     Tray(Option<Arc<Client>>, Vec<tray::Item>),
     Activate(ActivateRequest),
     OpenMenu(window::Id, Menu),
+    Notification(window::Id, notifications::Command),
     Calendar(window::Id, calendar::Message),
     Session(window::Id, session::Message),
     ClosePopup(window::Id),
@@ -225,6 +231,8 @@ impl Shell {
             events,
             tray: None,
             items: Vec::new(),
+            notices: Arc::default(),
+            notification_client: None,
             menu: None,
             cancelled: HashSet::new(),
             resolving: None,
@@ -310,6 +318,9 @@ impl Shell {
                 .with(menu.id)
                 .filter_map(|(id, (source, key))| (id == source).then_some((id, key)));
                 match menu.content {
+                    Content::Notifications => keys.filter_map(|(id, key)| {
+                        (key == keyboard::key::Named::Escape).then_some(Message::ClosePopup(id))
+                    }),
                     Content::Session(_) => {
                         keys.map(|(id, key)| Message::Session(id, session::Message::Key(key)))
                     }
@@ -383,15 +394,36 @@ impl Shell {
                     Task::none(),
                 )
             }
+            Menu::Notifications => (Content::Notifications, Task::none()),
             Menu::Session => (Content::Session(session::State::default()), Task::none()),
         };
         self.menu = Some(Popup {
             id,
             parent,
             opened: false,
+            associated: false,
             content,
         });
         Task::batch([overlay(id, output, "acul-shell-menu"), notify])
+    }
+
+    fn read_notifications(&self) {
+        if let Some(client) = &self.notification_client
+            && self.menu.as_ref().is_some_and(|popup| {
+                popup.opened && popup.associated && matches!(popup.content, Content::Notifications)
+            })
+        {
+            let keys: Vec<_> = self
+                .notices
+                .items
+                .iter()
+                .filter(|item| item.unread)
+                .map(|item| item.key)
+                .collect();
+            if !keys.is_empty() {
+                client.send(notifications::Command::Read(keys));
+            }
+        }
     }
 
     fn close_menu(&mut self) -> Task<Message> {
@@ -631,6 +663,15 @@ impl Shell {
                         .map(move |message| Message::Session(id, message));
                 }
             }
+            Message::Notification(id, command) => {
+                if let Some(client) = &self.notification_client
+                    && self.menu.as_ref().is_some_and(|popup| {
+                        popup.id == id && matches!(popup.content, Content::Notifications)
+                    })
+                {
+                    client.send(command);
+                }
+            }
             Message::OpenMenu(parent, request) => return self.open_menu(parent, request),
             Message::ClosePopup(id) | Message::Menu(id, menu::Message::Close) => {
                 if self.menu.as_ref().is_some_and(|menu| menu.id == id) {
@@ -677,6 +718,7 @@ impl Shell {
                 }
                 if let Some(menu) = self.menu.as_mut().filter(|menu| menu.id == id) {
                     menu.opened = true;
+                    self.read_notifications();
                 } else {
                     self.bars.entry(id).or_default();
                 }
@@ -720,16 +762,18 @@ impl Shell {
                     }
                     return Task::none();
                 }
-                if let Some(menu) = &self.menu
+                if let Some(menu) = &mut self.menu
                     && menu.id == id
                 {
                     let parent = self
                         .bars
                         .get(&menu.parent)
                         .and_then(|bar| bar.output.as_ref());
-                    if output.as_ref().map(|o| o.id) != parent.map(|o| o.id) {
+                    if parent.is_none() || output.as_ref().map(|o| o.id) != parent.map(|o| o.id) {
                         return self.close_menu();
                     }
+                    menu.associated = true;
+                    self.read_notifications();
                 }
                 if let Some(state) = self.bars.get_mut(&id) {
                     let changed =
@@ -819,6 +863,18 @@ impl Shell {
                     .center_x(iced::Fill);
                     return stack![backdrop(Message::ClosePopup(id)), panel].into();
                 }
+                Content::Notifications => {
+                    let center = notifications::center::view(&self.notices, self.settings.stars)
+                        .map(move |command| Message::Notification(id, command));
+                    let panel = container(opaque(center))
+                        .padding(
+                            iced::Padding::new(4.)
+                                .top(bar::HEIGHT as f32 + 6.)
+                                .right(40),
+                        )
+                        .align_right(iced::Fill);
+                    return stack![backdrop(Message::ClosePopup(id)), panel].into();
+                }
                 Content::Session(state) => {
                     let panel = container(opaque(
                         state
@@ -866,6 +922,7 @@ impl Shell {
             self.workspaces.for_output(output),
             &self.items,
             self.sky.moon(),
+            controls::view(id, &self.notices),
         )
     }
 }
@@ -879,6 +936,7 @@ mod tests {
             id,
             parent,
             opened: false,
+            associated: false,
             content: Content::Tray(menu::State::new("app".into(), "/Menu".into(), None)),
         }
     }
