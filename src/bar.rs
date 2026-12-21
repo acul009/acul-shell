@@ -399,6 +399,25 @@ mod tests {
     }
 
     #[test]
+    fn narrow_bar_resets_scroll_when_tray_empties() {
+        let id = window::Id::unique();
+        let mut state = State::default();
+        for measurement in [
+            Measurement::Bar(640.),
+            Measurement::Center(200.),
+            Measurement::Right(62.),
+            Measurement::Offset(90.),
+        ] {
+            let _ = state.measure(id, measurement);
+        }
+        assert_eq!(state.icon_x(3), Some(452));
+        let _ = state.measure(id, Measurement::Right(0.));
+        let _ = state.measure(id, Measurement::Right(32.));
+        assert_eq!(state.icon_x(0), Some(482));
+        assert_eq!(state.center, Some(200.));
+    }
+
+    #[test]
     fn clock_uses_german_weekdays_and_24_hour_time() {
         let monday = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).expect("valid date");
         let time = monday.and_hms_opt(0, 19, 0).expect("valid time");

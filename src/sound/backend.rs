@@ -331,6 +331,24 @@ mod tests {
     }
 
     #[test]
+    fn touchpad_scroll_accumulates_and_middle_click_toggles_mute() {
+        let (sender, mut requests) = mpsc::channel(1);
+        let mut state = State::default();
+        state.update(Message(Event::Ready(sender)));
+        let mut epoch = 0;
+        reconcile(&mut state.devices, snapshot(1), &mut epoch);
+        let delta = iced::mouse::ScrollDelta::Pixels { x: 0., y: -30. };
+        state.update(Message::wheel(delta));
+        assert!(requests.try_recv().is_err());
+        state.update(Message::wheel(delta));
+        assert!(matches!(requests.try_recv(), Ok(Change::Volume(..))));
+        state.update(Message::TOGGLE_MUTE);
+        let echo = state.devices.clone();
+        state.update(Message(Event::Snapshot(Box::new(echo), true)));
+        assert!(matches!(requests.try_recv(), Ok(Change::Mute(..))));
+    }
+
+    #[test]
     fn drag_coalesces_echoes_and_rejects_replaced_devices() {
         let (sender, mut requests) = mpsc::channel(1);
         let mut state = State::default();

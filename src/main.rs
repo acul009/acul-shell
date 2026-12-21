@@ -199,10 +199,11 @@ fn backdrop(close: Message) -> Element<'static, Message> {
         .into()
 }
 
+// A timed-out socket call may still be blocking in the worker.
+static FOCUS_QUERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 async fn focused_output() -> Option<String> {
-    // A timed-out socket call may still be blocking in the worker.
-    static QUERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let permit = QUERY.try_acquire().ok()?;
+    let permit = FOCUS_QUERY.try_acquire().ok()?;
     let request = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         niri_ipc::socket::Socket::connect()?.send(niri_ipc::Request::FocusedOutput)
@@ -1062,6 +1063,14 @@ impl Shell {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn busy_focus_worker_rejects_repeated_queries() {
+        let _busy = FOCUS_QUERY.try_acquire().expect("idle worker");
+        for _ in 0..100 {
+            assert_eq!(focused_output().await, None);
+        }
+    }
+
     fn tray_popup(id: window::Id, parent: window::Id) -> Popup {
         Popup {
             id,
@@ -1208,6 +1217,29 @@ mod tests {
         let _ = shell.update(Message::ClosePopup(id));
         assert!(shell.menu.is_none());
         assert!(shell.bars.contains_key(&parent));
+    }
+
+    #[test]
+    fn controls_open_without_a_tray_and_retire_with_the_parent() {
+        for request in [Menu::Sound, Menu::Network, Menu::Notifications] {
+            let mut shell = with_output();
+            let parent = *shell.bars.keys().next().unwrap();
+            let output = shell.bars[&parent].output.clone();
+            let network = matches!(request, Menu::Network);
+            let _ = shell.update(Message::OpenMenu(parent, request));
+            let id = shell.menu.as_ref().unwrap().id;
+            let _ = shell.update(Message::Associated(id, output));
+            assert_eq!(shell.network_menu(), None);
+            let _ = shell.update(Message::Opened(id));
+            let _ = shell.update(Message::ClosePopup(window::Id::unique()));
+            let _ = shell.view(id);
+            assert_eq!(shell.network_menu(), network.then_some(id));
+            assert_eq!(shell.menu.as_ref().unwrap().id, id);
+            assert_eq!(shell.bars.len(), 1);
+            let _ = shell.update(Message::Removed(7));
+            assert!(shell.menu.is_none());
+            assert_eq!(shell.network_menu(), None);
+        }
     }
 
     #[test]

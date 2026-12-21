@@ -63,3 +63,11 @@ Round 1 — Gate live delivery until phase 3, bound admission and identify revis
 Round 2 — Reviewer approved the revised plan. FOSS comparison added replacement visibility, supervised audio refresh and tick-only byte sampling.
 
 Expert pass — Added bounded focus work, separate retention budgets, delivery-aware expiry, sender checks, watch snapshots and device epochs. Phase 6 exercises stalls and event bursts.
+
+## Integration results
+
+All 156 tests passed including ignored checks. A busy focus permit rejected 100 requests in the model. Tray tests cover 640 and 1280 logical pixels and resetting the scroll offset. Formatting, check, strict Clippy, release build and CLI help passed.
+
+Nested niri used a private bus and fake audio. Previews covered grouped history, DND, clear, audio and unavailable Ethernet. During a 32-message burst the passive layer reported no keyboard interactivity. RSS measured 89,008 KiB during delivery and 89,104 KiB after expiry. The layer disappeared and CPU ticks stayed unchanged over two idle seconds. The shell exited on quit. No pactl process remained at follow-up. Separate read-only queries found two outputs, a microphone and a 1 Gbit/s wired link.
+
+Remaining manual checks include physical monitor hotplug, click-through and keyboard focus with another client, wallpaper contrast across displays and live audio device changes. No real stalled compositor or prolonged bus backpressure was injected.

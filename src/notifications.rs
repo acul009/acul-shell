@@ -481,6 +481,31 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_critical_card_during_dnd_rechecks_delivery() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let mut signals = vec![];
+        state.command(Command::Dnd(true), now, &mut signals);
+        let mut urgent = notice(0);
+        urgent.critical = true;
+        urgent.timeout = None;
+        let id = state.notify(urgent, now).unwrap();
+        let old = state.rows[0].item.key;
+        assert!(state.rows[0].item.popup);
+        let mut update = notice(id);
+        update.actions.clear();
+        update.transient = true;
+        state.notify(update, now).unwrap();
+        state.command(Command::Clear(vec![old]), now, &mut signals);
+        state.command(Command::Dnd(false), now, &mut signals);
+        assert!(!state.rows[0].item.popup);
+        assert!(state.rows[0].item.actions.is_empty());
+        state.expire(now + Duration::from_secs(5), &mut signals);
+        assert!(state.rows.is_empty());
+        assert_eq!(signals, [Signal::Closed(id, 1)]);
+    }
+
+    #[test]
     fn history_limits_and_reconnect_preserve_only_inert_items() {
         let mut state = State::default();
         let now = Instant::now();
