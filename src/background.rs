@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use iced::widget::{container, image, responsive, space};
+use iced::widget::{container, image, space};
 use iced::{ContentFit, Element, Fill, Task, window};
 use iced_exwlshell::reexport::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, NewLayerShellSettings, OutputOption,
@@ -14,6 +14,7 @@ use iced_exwlshell::reexport::{
 use crate::{bar, config, palette, picture};
 
 const RETRY: Duration = Duration::from_secs(5);
+const FIT: ContentFit = ContentFit::Cover;
 
 struct Surface {
     output: (u32, String),
@@ -189,29 +190,11 @@ impl State {
     pub fn view(&self) -> Element<'_, crate::Message> {
         let content: Element<'_, crate::Message> = match &self.rotation.current {
             None => space().into(),
-            Some((allocation, _)) => {
-                let size = allocation.size();
-                responsive(move |available| {
-                    let width = size.width.min((available.width as u32).max(1));
-                    let height = size.height.min((available.height as u32).max(1));
-                    let region = iced::Rectangle {
-                        x: (size.width - width) / 2,
-                        y: (size.height - height) / 2,
-                        width,
-                        height,
-                    };
-                    container(
-                        image(allocation.handle().clone())
-                            .crop(region)
-                            .width(width as f32)
-                            .height(height as f32)
-                            .content_fit(ContentFit::Fill),
-                    )
-                    .center(Fill)
-                    .into()
-                })
-                .into()
-            }
+            Some((allocation, _)) => image(allocation.handle().clone())
+                .width(Fill)
+                .height(Fill)
+                .content_fit(FIT)
+                .into(),
         };
         container(content)
             .center(Fill)
@@ -336,6 +319,20 @@ impl Rotation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wallpaper_scales_to_cover_each_output_without_distortion() {
+        use iced::Size;
+
+        let source = Size::new(1920., 1080.);
+        for (output, expected) in [
+            (Size::new(3840., 2160.), Size::new(3840., 2160.)),
+            (Size::new(720., 900.), Size::new(1600., 900.)),
+            (Size::new(1600., 600.), Size::new(1600., 900.)),
+        ] {
+            assert_eq!(super::FIT.fit(source, output), expected);
+        }
+    }
+
     static WORKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::{Message, RETRY, Rotation, State};
     use crate::{bar, config};
