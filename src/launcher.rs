@@ -5,6 +5,7 @@ mod catalog;
 mod entry;
 mod launch;
 mod search;
+mod stars;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -327,20 +328,25 @@ impl State {
         if let Some(position) = self.selected {
             body = body.push(carousel::view(self, position));
         }
-        static LINES: std::sync::LazyLock<svg::Handle> = std::sync::LazyLock::new(|| {
-            svg::Handle::from_memory(include_bytes!("launcher/contours.svg").as_slice())
-        });
-        let lines = svg(LINES.clone())
-            .width(Fill)
-            .height(Fill)
-            .content_fit(iced::ContentFit::Fill);
-        container(stack![lines, container(body).padding(22).width(Fill).height(Fill)].clip(true))
-            .width(Fill)
-            .height(Fill)
-            .max_width(850)
-            .max_height(456)
-            .style(|_| container::background(palette::PANEL).border(border::rounded(18)))
-            .into()
+        container(
+            stack![
+                stars::view(),
+                container(body).padding(22).width(Fill).height(Fill)
+            ]
+            .clip(true),
+        )
+        .width(Fill)
+        .height(Fill)
+        .max_width(850)
+        .max_height(456)
+        .style(|theme| {
+            container::background(palette::PANEL.scale_alpha(0.70)).border(
+                border::rounded(18)
+                    .width(1)
+                    .color(theme.palette().primary.scale_alpha(0.26)),
+            )
+        })
+        .into()
     }
 }
 
