@@ -804,7 +804,7 @@ impl Shell {
                             .view(&self.sky, self.settings.stars)
                             .map(move |message| Message::Calendar(id, message)),
                     ))
-                    .padding(iced::Padding::new(4.).top(bar::HEIGHT as f32))
+                    .padding(iced::Padding::new(4.).top(bar::HEIGHT as f32 + 6.))
                     .center_x(iced::Fill);
                     return stack![backdrop(Message::ClosePopup(id)), panel].into();
                 }
