@@ -1,4 +1,7 @@
 //! Kanagawa Dragon colors shared by the shell surfaces.
+#[cfg(test)]
+pub(crate) mod extract;
+
 use iced::{Color, Theme, color, theme};
 
 pub const PANEL: Color = Color::from_rgb8(0x1d, 0x1c, 0x19);

@@ -4,11 +4,11 @@ acul-shell is a Rust 2024 iced binary with per-display bars, a launcher, popups 
 
 ## Baseline and status
 
-At a590ef6 the project had 7,336 Rust lines. Calendar work is concurrent and independent. The baseline all-target check passed. The normal suite passed 102 tests with one ignored niri validation, and all 103 passed with ignored tests included after scrollbar removal. No palette implementation yet. Keep tracking local without a GitHub milestone or project.
+At a590ef6 the project had 7,336 Rust lines. Calendar work is concurrent and independent. The baseline all-target check passed. The normal suite passed 102 tests with one ignored niri validation, and all 103 passed with ignored tests included after scrollbar removal. See progress below for implemented phases. Keep tracking local without a GitHub milestone or project.
 
-Read [the plan](MAP_PLAN.md), then start with the first pending phase.
+Read [the plan](MAP_PLAN.md), then start with the first pending phase if any.
 
-1. [Extraction and contrast](MAP_PHASE_1.md) — pending
+1. [Extraction and contrast](MAP_PHASE_1.md) — verified
 2. [Dynamic themes and niri](MAP_PHASE_2.md) — pending
 3. [Native pairing](MAP_PHASE_3.md) — pending
 4. [External tracking](MAP_PHASE_4.md) — pending
@@ -24,3 +24,7 @@ Start with a pure test-gated Rust sampler on borrowed image::RgbaImage. Do not a
 ## Checks and handoff
 
 Use cargo check --locked --all-targets and cargo test --locked --all-targets. Local socket tests require Unix socket access. Run cargo fmt --check, cargo clippy --locked --all-targets -- -D warnings, cargo build --locked --release and git diff --check before finishing. Inspect target/release/acul-shell --help. Use isolated niri only for GUI testing. Record actual verification and outstanding risks here, update phase status and review the diff. Commit each completed phase separately including its handoff update. No live configuration changes or pushes.
+
+### Phase 1
+
+All 112 tests including ignored checks passed, as did format, all-target check, strict Clippy and diff checks. Ten local wallpapers showed that a minimum RGB spread of 16 selected their shared dark backdrop. Raised it to 40 and tested a slate background with a colorful detail. Sampling stays test-only until its production consumer is ready.
