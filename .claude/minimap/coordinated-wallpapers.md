@@ -9,7 +9,7 @@
 - [x] Phase 2 — Choose compatible sets
 - [x] Phase 3 — Publish images per display
 - [x] Phase 4 — Crossfade coordinated sets
-- [ ] Phase 5 — Verify rotation and recovery
+- [x] Phase 5 — Verify rotation and recovery
 
 ## Goal
 
@@ -115,3 +115,10 @@ Run cargo fmt --check, cargo check --locked --all-targets, cargo test --locked -
 Round 1 — 2026-12-21. The review found that a shared completion flag could strand the slower monitor mid-fade and that an opaque backing could hide the outgoing image early. Added per-window completion and worker-side alpha flattening. Also specified raw RGB retention, cancellation thresholds, swap repair, foreground priority and a cold-start retry on cache growth.
 
 User approval — 2026-12-21. Keep the compatibility cutoff even for groups with only one or two files. Reuse those images before considering any incompatible wallpaper. Make the fade duration configurable and hot-reloadable in phase 4.
+
+## Verification results
+
+- An isolated nested niri session with one output showed a three-second transition from #428ED8 to #E06C5E through #937D9A. A hot edit to zero during the transition left it running through completion. A transparent image then rendered as #1D1C19.
+- A temporary release build logged seven decodes over five publications in 14 seconds with four solid 3840 × 2160 PNGs, a one-second interval and 650 ms fades. That includes two additional cache fills. The highest sampled process RSS was 185200 KiB and the last was 153152 KiB. These numbers exclude separate GPU memory.
+- Changing to a folder containing a corrupt PNG kept #4693D9 visible. Replacing it at the same path recovered to #428ED8 without restarting.
+- Rust tests cover multi-output selection, cover geometry, stale replies after reconnect, renderer removal, staggered fade timing, revision changes and duplicate export suppression. Physical multi-monitor transitions, different refresh rates and mixed-scale hotplug remain unverified. No live desktop settings changed for these tests.

@@ -307,6 +307,19 @@ mod tests {
     }
 
     #[test]
+    fn each_shared_palette_is_exported_once_per_destination() {
+        let mut state = State::default();
+        for scheme in [Scheme::default(), Scheme::from_seed([196, 164, 116])] {
+            assert_eq!(state.sync(true, true, scheme).units(), 2);
+            assert_eq!(state.sync(true, true, scheme).units(), 0);
+            let done = || Event::Finished(Target::Active(scheme), Ok(()));
+            assert_eq!(state.niri.update(Niri, done()).units(), 0);
+            assert_eq!(state.alacritty.update(Alacritty, done()).units(), 0);
+            assert_eq!(state.sync(true, true, scheme).units(), 0);
+        }
+    }
+
+    #[test]
     fn terminal_publishes_while_niri_recovers_and_obsolete_retries_do_nothing() {
         let mut state = State::default();
         let first = Scheme::default();
