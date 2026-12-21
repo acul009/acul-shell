@@ -10,6 +10,8 @@ mod export;
 mod ipc;
 mod launcher;
 mod niri;
+#[cfg(test)]
+mod notifications;
 mod palette;
 mod picture;
 mod session;

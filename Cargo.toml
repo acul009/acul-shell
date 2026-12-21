@@ -21,5 +21,6 @@ niri-ipc = "26.4"
 serde = { version = "1", features = ["derive"] }
 system-tray = "0.8.9"
 thiserror = "2.0.21"
-tokio = { version = "1.55.0", features = ["net", "sync"] }
+tokio = { version = "1.55.0", features = ["net", "sync", "rt", "macros", "time"] }
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
