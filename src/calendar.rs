@@ -1,4 +1,5 @@
 //! German month calendar for the clock popup.
+mod grid;
 mod moon;
 
 use chrono::{Datelike, Months, NaiveDate};
@@ -75,26 +76,16 @@ impl State {
         .unwrap_or(self.month);
     }
 
-    fn cell(&self, index: u32) -> Option<NaiveDate> {
-        let offset = self.month.weekday().num_days_from_monday();
-        self.month.with_day(index.checked_sub(offset)? + 1)
-    }
-
     pub fn view(&self, sky: &sky::Today, stars: config::Stars) -> Element<'_, Message> {
-        let title = format!(
-            "{} {}",
-            MONTHS[self.month.month0() as usize],
-            self.month.year()
-        );
         let header = row![
             button(text("‹").size(21).center().width(Fill))
-                .width(32)
+                .width(grid::ARROW_WIDTH)
                 .padding(2)
                 .style(button::subtle)
                 .on_press(Message::Previous),
-            text(title).size(21).width(Fill).center(),
+            grid::title(self.month),
             button(text("›").size(21).center().width(Fill))
-                .width(32)
+                .width(grid::ARROW_WIDTH)
                 .padding(2)
                 .style(button::subtle)
                 .on_press(Message::Next),
@@ -108,25 +99,6 @@ impl State {
                 .center()
                 .into()
         }));
-        let mut weeks = column![].spacing(2);
-        for week in 0..6 {
-            if week > 0 && self.cell(week * 7).is_none() {
-                break;
-            }
-            weeks = weeks.push(row((0..7).map(|day| {
-                let date = self.cell(week * 7 + day);
-                let label = date.map(|date| date.day().to_string()).unwrap_or_default();
-                let mut cell = container(text(label).size(14)).center(32);
-                if date == Some(self.today) {
-                    cell = cell.style(|theme: &iced::Theme| {
-                        container::background(theme.palette().primary)
-                            .color(theme.extended_palette().primary.base.text)
-                            .border(border::rounded(9))
-                    });
-                }
-                container(cell).center_x(Fill).into()
-            })));
-        }
         let today = button(text("Heute").size(14).width(Fill).center())
             .width(Fill)
             .style(button::subtle)
@@ -139,7 +111,7 @@ impl State {
                 .color(palette::MUTED),
             header,
             labels,
-            weeks,
+            grid::view(self.month, self.today),
         ]
         .spacing(10)
         .align_x(Center);
@@ -180,7 +152,7 @@ fn solar_time(label: &'static str, time: Option<chrono::NaiveTime>) -> Element<'
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, NaiveDate, State, WEEKDAYS};
+    use super::{Message, NaiveDate, State, WEEKDAYS, grid};
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
@@ -190,12 +162,12 @@ mod tests {
     fn weeks_start_on_monday_and_end_on_sunday() {
         assert_eq!(WEEKDAYS, ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]);
         let june = State::new(date(2026, 6, 1));
-        assert_eq!(june.cell(0), Some(date(2026, 6, 1)));
+        assert_eq!(grid::cell(june.month, 0), Some(date(2026, 6, 1)));
         let march = State::new(date(2026, 3, 1));
-        assert_eq!(march.cell(5), None);
-        assert_eq!(march.cell(6), Some(date(2026, 3, 1)));
-        assert_eq!(march.cell(36), Some(date(2026, 3, 31)));
-        assert_eq!(march.cell(37), None);
+        assert_eq!(grid::cell(march.month, 5), Some(date(2026, 2, 28)));
+        assert_eq!(grid::cell(march.month, 6), Some(date(2026, 3, 1)));
+        assert_eq!(grid::cell(march.month, 36), Some(date(2026, 3, 31)));
+        assert_eq!(grid::cell(march.month, 37), Some(date(2026, 4, 1)));
     }
 
     #[test]
@@ -204,8 +176,8 @@ mod tests {
         state.update(Message::Next);
         assert_eq!(state.month, date(2024, 1, 1));
         state.update(Message::Next);
-        assert_eq!(state.cell(31), Some(date(2024, 2, 29)));
-        assert_eq!(state.cell(32), None);
+        assert_eq!(grid::cell(state.month, 31), Some(date(2024, 2, 29)));
+        assert_eq!(grid::cell(state.month, 32), Some(date(2024, 3, 1)));
         state.update(Message::Today);
         assert_eq!(state.month, date(2023, 12, 1));
     }
