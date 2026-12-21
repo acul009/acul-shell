@@ -16,19 +16,17 @@ const DURATION: Duration = Duration::from_millis(180);
 pub(super) struct Motion {
     start: Instant,
     from: f32,
-    to: f32,
     position: f32,
 }
 
 impl Motion {
-    pub(super) fn start(from: f32, target: usize, now: Instant) -> Option<Self> {
-        let to = target as f32;
+    // Measure displacement from the new selection so wrapping still takes one step.
+    pub(super) fn start(from: f32, now: Instant) -> Option<Self> {
         // Snap large wheel jumps so the logical target never leaves the strip.
-        let distance = (to - from).abs();
+        let distance = from.abs();
         (distance > f32::EPSILON && distance <= 2.).then_some(Self {
             start: now,
             from,
-            to,
             position: from,
         })
     }
@@ -36,7 +34,7 @@ impl Motion {
     pub(super) fn center(&self, now: Instant) -> f32 {
         let t = (now.saturating_duration_since(self.start).as_secs_f32() / DURATION.as_secs_f32())
             .min(1.);
-        self.from + (self.to - self.from) * (1. - (1. - t).powi(3))
+        self.from * (1. - t).powi(3)
     }
 
     pub(super) fn advance(&mut self, now: Instant) -> bool {
@@ -58,9 +56,19 @@ pub(super) fn scroll(remainder: &mut f32, delta: ScrollDelta) -> isize {
     steps as isize
 }
 
-fn slots(center: f32, count: usize) -> std::ops::Range<usize> {
-    let position = center.round() as usize;
-    position.saturating_sub(2)..(position + 3).min(count)
+fn slots(position: usize, offset: f32, count: usize) -> impl Iterator<Item = (usize, f32)> {
+    let length = count.min(5) as isize;
+    // Keep each result unique even when fewer than five apps match.
+    let first = (offset + 1. - length as f32 / 2.).floor() as isize;
+    let first = if count <= 2 {
+        -(position as isize)
+    } else {
+        first.clamp(1 - length, 0)
+    };
+    (first..first + length).map(move |step| {
+        let slot = (position as isize + step).rem_euclid(count as isize) as usize;
+        (slot, step as f32 - offset)
+    })
 }
 
 fn appearance(distance: f32) -> (f32, f32) {
@@ -76,17 +84,13 @@ fn appearance(distance: f32) -> (f32, f32) {
 
 pub(super) fn view(state: &State, position: usize) -> Element<'_, Message> {
     let entry = &state.tiles[state.visible[position]].entry;
-    let center = state
-        .motion
-        .as_ref()
-        .map_or(position as f32, |motion| motion.position);
+    let offset = state.motion.as_ref().map_or(0., |motion| motion.position);
     let strip = responsive(move |size| {
         let pitch = (size.width / 5.).min(size.height).min(144.);
         let scale = pitch / 144.;
         let mut icons = stack![space().width(Fill).height(Fill)].clip(true);
-        for slot in slots(center, state.visible.len()) {
+        for (slot, distance) in slots(position, offset, state.visible.len()) {
             let index = state.visible[slot];
-            let distance = slot as f32 - center;
             let (diameter, opacity) = appearance(distance.abs());
             if opacity == 0. {
                 continue;
@@ -148,7 +152,7 @@ pub(super) fn view(state: &State, position: usize) -> Element<'_, Message> {
     }
     let content = column![
         container(strip).width(Fill).height(160),
-        scrollable(labels).width(Fill),
+        scrollable(labels).width(Fill).height(72),
         text(format!("{} / {}", position + 1, state.visible.len()))
             .size(13)
             .color(palette::MUTED),
@@ -167,13 +171,13 @@ mod tests {
     fn reversal_continues_from_the_sampled_position() {
         let start = Instant::now();
         let middle = start + Duration::from_millis(60);
-        let mut forward = Motion::start(10., 11, start).unwrap();
+        let mut forward = Motion::start(-1., start).unwrap();
         assert!(!forward.advance(middle));
-        assert!(forward.position > 10. && forward.position < 11.);
-        let mut backward = Motion::start(forward.center(middle), 10, middle).unwrap();
-        assert_eq!(backward.position, forward.position);
+        assert!(forward.position > -1. && forward.position < 0.);
+        let mut backward = Motion::start(forward.center(middle) + 1., middle).unwrap();
+        assert_eq!(backward.position, forward.position + 1.);
         assert!(backward.advance(middle + DURATION));
-        assert_eq!(backward.position, 10.);
+        assert_eq!(backward.position, 0.);
     }
 
     #[test]
@@ -183,15 +187,23 @@ mod tests {
         assert_eq!(appearance(1.).0, 72.);
         assert_eq!(appearance(2.).0, 48.);
         assert_eq!(appearance(2.5).1, 0.);
-        assert!(Motion::start(3., 998, Instant::now()).is_none());
+        assert!(Motion::start(3., Instant::now()).is_none());
     }
 
     #[test]
     fn strip_bounds_the_number_of_icons_even_for_large_catalogs() {
-        assert_eq!(slots(0., 1), 0..1);
-        assert_eq!(slots(0., 1000), 0..3);
-        assert_eq!(slots(500., 1000), 498..503);
-        assert_eq!(slots(999., 1000), 997..1000);
+        let strip = |position, count| {
+            slots(position, 0., count)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(strip(0, 1), [0]);
+        assert_eq!(strip(1, 2), [0, 1]);
+        assert_eq!(strip(0, 3), [2, 0, 1]);
+        assert_eq!(strip(0, 1000), [998, 999, 0, 1, 2]);
+        assert_eq!(strip(999, 1000), [997, 998, 999, 0, 1]);
+        assert!(slots(0, -1., 1000).eq(slots(999, 0., 1000)));
+        assert!(slots(999, 1., 1000).eq(slots(0, 0., 1000)));
     }
 
     #[test]

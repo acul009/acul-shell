@@ -102,21 +102,35 @@ impl State {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Query(query) => {
+                let previous = self.selected_tile();
+                let motion = self.motion.take();
                 self.query = query;
                 self.calculation = calculator::evaluate(&self.query);
                 self.filter();
+                if let Some(current) = self.selected_tile() {
+                    self.motion = if previous == Some(current) {
+                        motion
+                    } else {
+                        carousel::Motion::start(-0.65, Instant::now())
+                    };
+                }
                 if !self.tiles.is_empty() {
                     self.error = None;
                 }
                 Task::none()
             }
-            Message::Previous => {
-                self.navigate(-1, Instant::now());
-                Task::none()
-            }
-            Message::Next => {
-                self.navigate(1, Instant::now());
-                Task::none()
+            Message::Previous | Message::Next => {
+                if self.visible.len() < 2 {
+                    return Task::none();
+                }
+                let step = if matches!(message, Message::Previous) {
+                    -1
+                } else {
+                    1
+                };
+                self.navigate(step, Instant::now());
+                // iced also moves the focused input's caret on horizontal arrows.
+                operation::move_cursor_to_end(SEARCH)
             }
             Message::Wheel(delta) => {
                 let steps = carousel::scroll(&mut self.wheel, delta);
@@ -199,16 +213,19 @@ impl State {
         let Some(position) = self.selected else {
             return;
         };
-        let target = position
-            .saturating_add_signed(step)
-            .min(self.visible.len() - 1);
+        let count = self.visible.len() as isize;
+        let step = step % count;
+        let target = (position as isize + step).rem_euclid(count) as usize;
         if target != position {
-            let from = self
-                .motion
-                .as_ref()
-                .map_or(position as f32, |motion| motion.center(now));
+            let from = self.motion.as_ref().map_or(0., |motion| motion.center(now));
             self.selected = Some(target);
-            self.motion = carousel::Motion::start(from, target, now);
+            // With two apps, both arrows lead to the same visible neighbor.
+            let travel = if count == 2 {
+                target as isize - position as isize
+            } else {
+                step
+            };
+            self.motion = carousel::Motion::start(from - travel as f32, now);
         }
     }
 
@@ -372,18 +389,50 @@ mod tests {
     }
 
     #[test]
-    fn selection_tracks_sorted_positions_and_clamps_at_the_edges() {
+    fn selection_wraps_in_both_directions_and_submits_immediately() {
         let mut state = loaded();
         assert_eq!(state.selected_tile(), Some(1));
         let _ = state.update(Message::Previous);
-        assert_eq!(state.selected_tile(), Some(1));
+        assert_eq!(state.selected_tile(), Some(0));
         let _ = state.update(Message::Next);
+        assert_eq!(state.selected_tile(), Some(1));
+        state.reset_motion();
         let _ = state.update(Message::Next);
         assert_eq!(state.selected_tile(), Some(0));
         assert!(state.animating());
         let _ = state.view();
         assert_eq!(state.update(Message::Submit).units(), 1);
         assert_eq!(state.update(Message::Submit).units(), 0);
+    }
+
+    #[test]
+    fn a_new_top_match_animates_even_at_the_same_position() {
+        let mut state = loaded();
+        let _ = state.update(Message::Query("z".into()));
+        assert_eq!(state.selected_tile(), Some(0));
+        assert!(state.animating());
+        let _ = state.update(Message::Query("zu".into()));
+        assert!(state.animating());
+        state.reset_motion();
+        let _ = state.update(Message::Query("zul".into()));
+        assert!(!state.animating());
+        assert_eq!(state.update(Message::Submit).units(), 1);
+    }
+
+    #[test]
+    fn large_wheel_steps_wrap_and_empty_results_clear_motion() {
+        let mut state = loaded();
+        state.loaded(Ok(Arc::new(vec![app("A"), app("B"), app("C")])));
+        let now = std::time::Instant::now();
+        state.navigate(-7, now);
+        assert_eq!(state.selected, Some(2));
+        assert!(state.animating());
+        state.navigate(7, now);
+        assert_eq!(state.selected, Some(0));
+        assert!(!state.animating());
+        let _ = state.update(Message::Query("missing".into()));
+        state.navigate(1, now);
+        assert!(!state.animating());
     }
 
     #[test]

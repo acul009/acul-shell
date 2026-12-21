@@ -276,14 +276,20 @@ impl Shell {
                     ..
                 }) => Some(Message::Launcher(source, launcher::Message::Close)),
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(keyboard::key::Named::ArrowUp),
+                    key:
+                        keyboard::Key::Named(
+                            keyboard::key::Named::ArrowUp | keyboard::key::Named::ArrowLeft,
+                        ),
                     modifiers,
                     ..
                 }) if modifiers.is_empty() => {
                     Some(Message::Launcher(source, launcher::Message::Previous))
                 }
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(keyboard::key::Named::ArrowDown),
+                    key:
+                        keyboard::Key::Named(
+                            keyboard::key::Named::ArrowDown | keyboard::key::Named::ArrowRight,
+                        ),
                     modifiers,
                     ..
                 }) if modifiers.is_empty() => {
