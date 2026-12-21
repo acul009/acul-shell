@@ -11,7 +11,7 @@ mod export;
 mod ipc;
 mod launcher;
 mod niri;
-pub mod notifications;
+mod notifications;
 mod palette;
 mod picture;
 mod session;
@@ -109,6 +109,7 @@ struct Shell {
     workspaces: workspaces::Snapshot,
     tray: Option<Arc<Client>>,
     items: Vec<tray::Item>,
+    toasts: notifications::toasts::State,
     notices: Arc<notifications::Snapshot>,
     notification_client: Option<notifications::Client>,
     menu: Option<Popup>,
@@ -176,7 +177,11 @@ fn backdrop(close: Message) -> Element<'static, Message> {
 }
 
 async fn focused_output() -> Option<String> {
-    let request = tokio::task::spawn_blocking(|| {
+    // A timed-out socket call may still be blocking in the worker.
+    static QUERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = QUERY.try_acquire().ok()?;
+    let request = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         niri_ipc::socket::Socket::connect()?.send(niri_ipc::Request::FocusedOutput)
     });
     match tokio::time::timeout(Duration::from_secs(2), request).await {
@@ -213,6 +218,9 @@ enum Message {
     Tray(Option<Arc<Client>>, Vec<tray::Item>),
     Activate(ActivateRequest),
     OpenMenu(window::Id, Menu),
+    Notices(notifications::Event),
+    ToastTarget(window::Id, Option<String>),
+    Toast(window::Id, notifications::Command),
     Notification(window::Id, notifications::Command),
     Calendar(window::Id, calendar::Message),
     Session(window::Id, session::Message),
@@ -231,6 +239,7 @@ impl Shell {
             events,
             tray: None,
             items: Vec::new(),
+            toasts: Default::default(),
             notices: Arc::default(),
             notification_client: None,
             menu: None,
@@ -262,6 +271,7 @@ impl Shell {
         let frames = moving_bars
             .chain(launcher)
             .chain(self.background.animating())
+            .chain(self.toasts.animating())
             .map(|id| {
                 iced::time::every(Duration::from_millis(16))
                     .with(id)
@@ -269,6 +279,7 @@ impl Shell {
             });
         Subscription::batch([
             Subscription::batch(frames),
+            Subscription::run(notifications::listen).map(Message::Notices),
             Subscription::run(config::listen).map(Message::Settings),
             if self.settings.background().is_some() {
                 iced::time::every(Duration::from_secs(1))
@@ -404,7 +415,11 @@ impl Shell {
             associated: false,
             content,
         });
-        Task::batch([overlay(id, output, "acul-shell-menu"), notify])
+        Task::batch([
+            self.toasts.suppress(&mut self.cancelled),
+            overlay(id, output, "acul-shell-menu"),
+            notify,
+        ])
     }
 
     fn read_notifications(&self) {
@@ -451,7 +466,10 @@ impl Shell {
             }
             _ => Task::perform(focused_output(), move |output| Message::Target(id, output)),
         };
-        close.chain(resolve)
+        Task::batch([
+            self.toasts.suppress(&mut self.cancelled),
+            close.chain(resolve),
+        ])
     }
 
     fn output(&self, name: &str) -> Option<&bar::Output> {
@@ -580,7 +598,34 @@ impl Shell {
                     return self.hide_launcher();
                 }
             }
+            Message::Notices(event) => {
+                let blocked =
+                    self.menu.is_some() || self.launcher.is_some() || self.resolving.is_some();
+                let task = self.toasts.sync(&event, blocked, &mut self.cancelled);
+                self.notices = event.snapshot;
+                self.notification_client = Some(event.client);
+                self.read_notifications();
+                return task;
+            }
+            Message::ToastTarget(id, name) => {
+                let output = name
+                    .as_deref()
+                    .and_then(|name| self.output(name))
+                    .or_else(|| {
+                        self.bars
+                            .values()
+                            .filter_map(|bar| bar.output.as_ref())
+                            .filter(|output| output.name.is_some())
+                            .min_by_key(|output| output.id)
+                    })
+                    .cloned();
+                return self.toasts.target(id, output.as_ref(), &mut self.cancelled);
+            }
+            Message::Toast(id, command) => self.toasts.action(id, command),
             Message::OverlayTimeout(id) => {
+                if self.toasts.owns(id) {
+                    return self.toasts.timeout(id, &mut self.cancelled);
+                }
                 if self
                     .launcher
                     .as_ref()
@@ -692,6 +737,9 @@ impl Shell {
             }
             Message::Clock(now) => self.refresh_clock(now),
             Message::Frame(id, now) => {
+                if self.toasts.owns(id) {
+                    return self.toasts.tick(id, now);
+                }
                 if let Some(bar) = self.bars.get_mut(&id) {
                     bar.tick(now);
                 } else if self
@@ -705,6 +753,9 @@ impl Shell {
                 }
             }
             Message::Opened(id) => {
+                if self.toasts.owns(id) {
+                    return self.toasts.opened(id);
+                }
                 if self.background.owns(id) {
                     self.background.opened(id);
                     return Task::none();
@@ -724,6 +775,9 @@ impl Shell {
                 }
             }
             Message::Closed(id) => {
+                if self.toasts.owns(id) {
+                    return self.toasts.closed(id);
+                }
                 if self.background.owns(id) {
                     self.background.closed(id);
                     return Task::none();
@@ -749,6 +803,11 @@ impl Shell {
                 return surfaces;
             }
             Message::Associated(id, output) => {
+                if self.toasts.owns(id) {
+                    return self
+                        .toasts
+                        .associated(id, output.as_ref(), &mut self.cancelled);
+                }
                 if self.background.owns(id) {
                     return self
                         .background
@@ -811,7 +870,10 @@ impl Shell {
                     state.reset_motion();
                     state.output = None;
                 }
-                let surfaces = self.sync_outputs();
+                let surfaces = Task::batch([
+                    self.toasts.removed(id, &mut self.cancelled),
+                    self.sync_outputs(),
+                ]);
                 if self.launcher.as_ref().is_some_and(|l| l.output.id == id) {
                     return Task::batch([surfaces, self.hide_launcher()]);
                 }
@@ -832,6 +894,9 @@ impl Shell {
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if self.toasts.owns(id) {
+            return self.toasts.view().map(move |cmd| Message::Toast(id, cmd));
+        }
         if self.background.owns(id) {
             return self.background.view(id);
         }

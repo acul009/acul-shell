@@ -1,6 +1,7 @@
 //! One notification owner per session, shared by every bar and popup.
 mod bus;
 pub mod center;
+pub mod toasts;
 
 use chrono::{DateTime, Local};
 use iced::futures::{SinkExt, Stream};
