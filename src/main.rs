@@ -13,7 +13,6 @@ mod picture;
 mod session;
 mod sky;
 mod tray;
-mod wallpaper;
 mod workspaces;
 
 use std::collections::{HashMap, HashSet};
@@ -96,7 +95,6 @@ struct Shell {
     background: background::State,
     exports: export::State,
     settings: config::Settings,
-    wallpapers: wallpaper::State,
     events: shell::ShellReceiver,
     bars: HashMap<window::Id, bar::State>,
     clock: String,
@@ -184,7 +182,6 @@ enum Message {
     Background(background::Message),
     Export(export::Message),
     Settings(config::Settings),
-    Wallpaper(wallpaper::Sample),
     Command(ipc::Command),
     Target(window::Id, Option<String>),
     CatalogLoaded(launcher::Scan),
@@ -218,7 +215,6 @@ impl Shell {
             settings: config::Settings::default(),
             background: background::State::default(),
             exports: export::State::default(),
-            wallpapers: wallpaper::State::default(),
             events,
             tray: None,
             items: Vec::new(),
@@ -234,25 +230,8 @@ impl Shell {
         }
     }
 
-    fn theme(&self, id: window::Id) -> iced::Theme {
-        if self.settings.background().is_some() {
-            return self.background.presentation().theme();
-        }
-        let parent = self
-            .menu
-            .as_ref()
-            .filter(|popup| popup.id == id)
-            .map_or(id, |popup| popup.parent);
-        let output = self
-            .launcher
-            .as_ref()
-            .filter(|launcher| launcher.id == id)
-            .map(|launcher| &launcher.output)
-            .or_else(|| self.bars.get(&parent)?.output.as_ref());
-        output
-            .and_then(|output| output.name.as_deref())
-            .map(|name| self.wallpapers.get(name).theme())
-            .unwrap_or_else(|| palette::fallback().theme())
+    fn theme(&self, _id: window::Id) -> iced::Theme {
+        self.background.presentation().theme()
     }
 
     fn subscription(&self, listener: ipc::Listener) -> Subscription<Message> {
@@ -277,7 +256,7 @@ impl Shell {
                 iced::time::every(Duration::from_secs(1))
                     .map(|_| Message::Background(background::Message::Poll))
             } else {
-                self.wallpapers.subscription().map(Message::Wallpaper)
+                Subscription::none()
             },
             Subscription::run_with(listener, ipc::listen).map(Message::Command),
             Subscription::run(workspaces::listen).map(Message::Workspaces),
@@ -485,11 +464,6 @@ impl Shell {
         let surfaces = self
             .background
             .sync(settings, &outputs, &mut self.cancelled);
-        self.wallpapers.track(if settings.is_some() {
-            Vec::new()
-        } else {
-            outputs
-        });
         if self.settings.exports_enabled() {
             Task::batch([surfaces, self.sync_colors()])
         } else {
@@ -498,14 +472,7 @@ impl Shell {
     }
 
     fn sync_colors(&mut self) -> Task<Message> {
-        let accent = if self.settings.background().is_some() {
-            self.background.presentation().scheme()
-        } else {
-            self.workspaces
-                .focused_output()
-                .map(|name| self.wallpapers.get(name).scheme())
-                .unwrap_or_default()
-        };
+        let accent = self.background.presentation().scheme();
         self.exports
             .sync(
                 self.settings.sync_niri,
@@ -534,12 +501,6 @@ impl Shell {
             Message::Background(message) => {
                 let task = self.background.update(message).map(Message::Background);
                 return Task::batch([task, self.sync_colors()]);
-            }
-            Message::Wallpaper(sample) => {
-                self.wallpapers.update(sample);
-                if self.settings.exports_enabled() {
-                    return self.sync_colors();
-                }
             }
             Message::Settings(settings) => {
                 self.settings = settings;
@@ -607,9 +568,6 @@ impl Shell {
                     );
                 }
                 self.workspaces = workspaces;
-                if self.settings.exports_enabled() {
-                    return self.sync_colors();
-                }
             }
             Message::Focus(id) => {
                 return Task::perform(workspaces::focus(id), |_| Message::Done);

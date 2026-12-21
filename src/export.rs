@@ -1,4 +1,4 @@
-//! Independent, atomic color exports for the focused output.
+//! Independent, atomic color exports for the shared wallpaper.
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;

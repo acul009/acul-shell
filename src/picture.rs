@@ -1,4 +1,4 @@
-//! Shared limits for native and external wallpaper decoding.
+//! Bounded decoding for native wallpapers.
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::fs::File;
 use std::io::{Cursor, Read};
