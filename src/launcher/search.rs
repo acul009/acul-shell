@@ -1,4 +1,4 @@
-//! Deterministic launch ordering shared by the grid and Enter activation.
+//! Deterministic launch ordering shared by the carousel and Enter activation.
 
 use crate::launcher::entry::Entry;
 

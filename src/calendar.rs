@@ -1,10 +1,10 @@
 //! German month calendar for the clock popup.
 use chrono::{Datelike, Months, NaiveDate};
 use iced::keyboard::key::Named;
-use iced::widget::{button, column, container, row, text};
-use iced::{Center, Element, Fill, border};
+use iced::widget::{button, column, container, row, scrollable, svg, text};
+use iced::{Center, Element, Fill, Shrink, border};
 
-use crate::palette;
+use crate::{palette, sky};
 
 const MONTHS: [&str; 12] = [
     "Januar",
@@ -78,7 +78,7 @@ impl State {
         self.month.with_day(index.checked_sub(offset)? + 1)
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, sky: &sky::Today, max_height: f32) -> Element<'_, Message> {
         let title = format!(
             "{} {}",
             MONTHS[self.month.month0() as usize],
@@ -90,7 +90,7 @@ impl State {
                 .padding(2)
                 .style(button::subtle)
                 .on_press(Message::Previous),
-            text(title).size(17).width(Fill).center(),
+            text(title).size(21).width(Fill).center(),
             button(text("›").size(21).center().width(Fill))
                 .width(32)
                 .padding(2)
@@ -116,8 +116,8 @@ impl State {
                 let label = date.map(|date| date.day().to_string()).unwrap_or_default();
                 let mut cell = container(text(label).size(14)).center(32);
                 if date == Some(self.today) {
-                    cell = cell.style(|_| {
-                        container::background(palette::SAGE)
+                    cell = cell.style(|theme: &iced::Theme| {
+                        container::background(theme.palette().primary)
                             .color(palette::ON_SAGE)
                             .border(border::rounded(9))
                     });
@@ -129,12 +129,49 @@ impl State {
             .width(Fill)
             .style(button::subtle)
             .on_press(Message::Today);
-        container(column![header, labels, weeks, today].spacing(10))
-            .padding(12)
-            .width(304)
-            .style(|_| container::background(palette::PANEL).border(border::rounded(10)))
+        let mut content = column![
+            svg(sky.moon()).width(100).height(100),
+            text(format!("Heute · {}", sky.name()))
+                .size(15)
+                .color(palette::MUTED),
+            header,
+            labels,
+            weeks,
+        ]
+        .spacing(10)
+        .align_x(Center);
+        if let Some(events) = sky.sun() {
+            let solar: Element<'_, Message> = match events {
+                sky::Events::Times { rise, set } => row![
+                    solar_time("Sonnenaufgang", rise),
+                    solar_time("Sonnenuntergang", set)
+                ]
+                .width(Fill)
+                .into(),
+                sky::Events::PolarDay => text("Polartag").size(14).into(),
+                sky::Events::PolarNight => text("Polarnacht").size(14).into(),
+            };
+            content = content.push(solar);
+        }
+        container(scrollable(content.push(today).padding(14)).height(Shrink))
+            .max_height(max_height)
+            .clip(true)
+            .width(328)
+            .style(|_| container::background(palette::PANEL).border(border::rounded(14)))
             .into()
     }
+}
+
+fn solar_time(label: &'static str, time: Option<chrono::NaiveTime>) -> Element<'static, Message> {
+    let value = time.map_or_else(|| "—".into(), |time| time.format("%H:%M").to_string());
+    column![
+        text(label).size(13).color(palette::MUTED),
+        text(value).size(16)
+    ]
+    .align_x(Center)
+    .width(Fill)
+    .spacing(3)
+    .into()
 }
 
 #[cfg(test)]

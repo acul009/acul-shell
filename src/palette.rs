@@ -10,16 +10,34 @@ pub const SAGE: Color = Color::from_rgb8(0x87, 0xa9, 0x87);
 pub const ON_SAGE: Color = Color::from_rgb8(0x12, 0x12, 0x0f);
 pub const ERROR: Color = Color::from_rgb8(0xc4, 0x74, 0x6e);
 
-pub fn theme() -> Theme {
+fn theme(primary: Color) -> Theme {
     Theme::custom(
         "Kanagawa Dragon",
         theme::Palette {
             background: PANEL,
             text: TEXT,
-            primary: SAGE,
+            primary,
             success: SAGE,
             warning: color!(0xc4b28a),
             danger: ERROR,
         },
     )
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Accent {
+    #[default]
+    Sage,
+    Arctic,
+    Amber,
+    Violet,
+}
+
+impl Accent {
+    pub fn theme(self) -> Theme {
+        static THEMES: std::sync::LazyLock<[Theme; 4]> = std::sync::LazyLock::new(|| {
+            [SAGE, color!(0x7fb4ca), color!(0xc4a474), color!(0xa292b3)].map(theme)
+        });
+        THEMES[self as usize].clone()
+    }
 }

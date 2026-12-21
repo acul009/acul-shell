@@ -1,0 +1,208 @@
+//! A bounded strip of launch targets around the selected search result.
+use std::time::{Duration, Instant};
+
+use iced::mouse::ScrollDelta;
+use iced::widget::{
+    button, column, container, image, mouse_area, pin, responsive, scrollable, space, stack, svg,
+    text,
+};
+use iced::{Center, Element, Fill, border};
+
+use super::{Icon, Message, State};
+use crate::palette;
+
+const DURATION: Duration = Duration::from_millis(180);
+
+pub(super) struct Motion {
+    start: Instant,
+    from: f32,
+    to: f32,
+    position: f32,
+}
+
+impl Motion {
+    pub(super) fn start(from: f32, target: usize, now: Instant) -> Option<Self> {
+        let to = target as f32;
+        // Snap large wheel jumps so the logical target never leaves the strip.
+        let distance = (to - from).abs();
+        (distance > f32::EPSILON && distance <= 2.).then_some(Self {
+            start: now,
+            from,
+            to,
+            position: from,
+        })
+    }
+
+    pub(super) fn center(&self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / DURATION.as_secs_f32())
+            .min(1.);
+        self.from + (self.to - self.from) * (1. - (1. - t).powi(3))
+    }
+
+    pub(super) fn advance(&mut self, now: Instant) -> bool {
+        self.position = self.center(now);
+        now.saturating_duration_since(self.start) >= DURATION
+    }
+}
+
+/// Accumulate touchpad movement until it amounts to a whole selection step.
+pub(super) fn scroll(remainder: &mut f32, delta: ScrollDelta) -> isize {
+    let (x, y, unit) = match delta {
+        ScrollDelta::Lines { x, y } => (x, y, 1.),
+        ScrollDelta::Pixels { x, y } => (x, y, 60.),
+    };
+    let movement = if x.abs() > y.abs() { x } else { y };
+    *remainder -= movement / unit;
+    let steps = remainder.trunc();
+    *remainder -= steps;
+    steps as isize
+}
+
+fn slots(center: f32, count: usize) -> std::ops::Range<usize> {
+    let position = center.round() as usize;
+    position.saturating_sub(2)..(position + 3).min(count)
+}
+
+fn appearance(distance: f32) -> (f32, f32) {
+    if distance <= 1. {
+        (112. - distance * 40., 1. - distance * 0.2)
+    } else if distance <= 2. {
+        (72. - (distance - 1.) * 24., 0.8 - (distance - 1.) * 0.25)
+    } else {
+        let fade = (1. - (distance - 2.) * 4.).max(0.);
+        (48., 0.55 * fade)
+    }
+}
+
+pub(super) fn view(state: &State, position: usize) -> Element<'_, Message> {
+    let entry = &state.tiles[state.visible[position]].entry;
+    let center = state
+        .motion
+        .as_ref()
+        .map_or(position as f32, |motion| motion.position);
+    let strip = responsive(move |size| {
+        let pitch = (size.width / 5.).min(size.height).min(144.);
+        let scale = pitch / 144.;
+        let mut icons = stack![space().width(Fill).height(Fill)].clip(true);
+        for slot in slots(center, state.visible.len()) {
+            let index = state.visible[slot];
+            let distance = slot as f32 - center;
+            let (diameter, opacity) = appearance(distance.abs());
+            if opacity == 0. {
+                continue;
+            }
+            let side = diameter * scale;
+            let icon: Element<'_, Message> = match &state.tiles[index].icon {
+                Icon::Svg(handle) => svg(handle.clone())
+                    .width(side)
+                    .height(side)
+                    .opacity(opacity)
+                    .into(),
+                Icon::Raster(handle) => image(handle.clone())
+                    .width(side)
+                    .height(side)
+                    .opacity(opacity)
+                    .into(),
+            };
+            let selected = slot == position;
+            let target = button(icon)
+                .padding(10. * scale)
+                .style(move |theme: &iced::Theme, status| {
+                    let hovered =
+                        matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: (hovered || selected).then_some(palette::HOVER.into()),
+                        border: if selected {
+                            border::rounded(16).color(theme.palette().primary).width(2)
+                        } else if hovered {
+                            border::rounded(16).color(palette::EDGE).width(1)
+                        } else {
+                            border::rounded(16)
+                        },
+                        ..Default::default()
+                    }
+                })
+                .on_press_maybe((!state.launching).then_some(Message::Launch(index)));
+            let half = (side + 20. * scale) / 2.;
+            let x = size.width / 2. + distance * pitch - half;
+            icons = icons.push(pin(target).x(x).y(size.height / 2. - half));
+        }
+        mouse_area(icons).on_scroll(Message::Wheel).into()
+    });
+    let mut labels = column![
+        text(&entry.name)
+            .size(28)
+            .width(Fill)
+            .align_x(Center)
+            .wrapping(text::Wrapping::WordOrGlyph),
+    ]
+    .spacing(6);
+    if !entry.generic_name.is_empty() {
+        labels = labels.push(
+            text(&entry.generic_name)
+                .size(16)
+                .width(Fill)
+                .align_x(Center)
+                .color(palette::MUTED),
+        );
+    }
+    let content = column![
+        container(strip).width(Fill).height(160),
+        scrollable(labels).width(Fill),
+        text(format!("{} / {}", position + 1, state.visible.len()))
+            .size(13)
+            .color(palette::MUTED),
+    ]
+    .align_x(Center)
+    .spacing(14);
+    container(content).center(Fill).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DURATION, Motion, ScrollDelta, appearance, scroll, slots};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn reversal_continues_from_the_sampled_position() {
+        let start = Instant::now();
+        let middle = start + Duration::from_millis(60);
+        let mut forward = Motion::start(10., 11, start).unwrap();
+        assert!(!forward.advance(middle));
+        assert!(forward.position > 10. && forward.position < 11.);
+        let mut backward = Motion::start(forward.center(middle), 10, middle).unwrap();
+        assert_eq!(backward.position, forward.position);
+        assert!(backward.advance(middle + DURATION));
+        assert_eq!(backward.position, 10.);
+    }
+
+    #[test]
+    fn interpolation_blends_icon_size_and_fades_out_at_the_edges() {
+        assert_eq!(appearance(0.), (112., 1.));
+        assert_eq!(appearance(0.5).0, 92.);
+        assert_eq!(appearance(1.).0, 72.);
+        assert_eq!(appearance(2.).0, 48.);
+        assert_eq!(appearance(2.5).1, 0.);
+        assert!(Motion::start(3., 998, Instant::now()).is_none());
+    }
+
+    #[test]
+    fn strip_bounds_the_number_of_icons_even_for_large_catalogs() {
+        assert_eq!(slots(0., 1), 0..1);
+        assert_eq!(slots(0., 1000), 0..3);
+        assert_eq!(slots(500., 1000), 498..503);
+        assert_eq!(slots(999., 1000), 997..1000);
+    }
+
+    #[test]
+    fn scrolling_accumulates_pixels_and_uses_the_dominant_axis() {
+        let mut remainder = 0.;
+        let pixels = ScrollDelta::Pixels { x: 0., y: -30. };
+        assert_eq!(scroll(&mut remainder, pixels), 0);
+        assert_eq!(scroll(&mut remainder, pixels), 1);
+        assert_eq!(
+            scroll(&mut remainder, ScrollDelta::Lines { x: 2., y: 1. }),
+            -2
+        );
+    }
+}

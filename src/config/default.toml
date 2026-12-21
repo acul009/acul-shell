@@ -1,0 +1,16 @@
+# Changes reload automatically. A rejected edit leaves the last valid settings active.
+# Add this top-level line after layout in the adjacent niri/config.kdl
+# include "~/.config/acul-shell/niri-colors.kdl" optional=true
+sync_niri = false
+
+[background]
+# To let acul-shell manage the wallpaper, enable this and set an absolute directory.
+enabled = false
+interval_seconds = 300 # 1 to 86400
+# directory = "/home/acul/Bilder/Wallpapers"
+
+# Optional sunrise and sunset. Uncomment all three lines and replace the example
+# coordinates with a location in the machine's local time zone. East is positive.
+# [location]
+# latitude = 52.52
+# longitude = 13.405

@@ -41,10 +41,10 @@ fn enabled(item: &MenuItem) -> bool {
     item.visible && item.enabled && matches!(item.menu_type, MenuType::Standard)
 }
 
-fn row_style(selected: bool, status: button::Status) -> button::Style {
+fn row_style(theme: &iced::Theme, selected: bool, status: button::Status) -> button::Style {
     let (background, text_color) = match status {
         button::Status::Disabled => (None, palette::MUTED),
-        _ if selected => (Some(palette::SAGE.into()), palette::ON_SAGE),
+        _ if selected => (Some(theme.palette().primary.into()), palette::ON_SAGE),
         button::Status::Hovered | button::Status::Pressed => {
             (Some(palette::HOVER.into()), palette::TEXT)
         }
@@ -300,7 +300,7 @@ impl State {
                 button("‹  Back")
                     .width(Fill)
                     .height(ROW)
-                    .style(|_, status| row_style(false, status))
+                    .style(|theme, status| row_style(theme, false, status))
                     .on_press(Message::Key(Named::ArrowLeft)),
             );
         }
@@ -345,7 +345,7 @@ impl State {
             .align_y(Center);
             let selected = self.selected == Some(item.id);
             let mut action = button(content)
-                .style(move |_, status| row_style(selected, status))
+                .style(move |theme, status| row_style(theme, selected, status))
                 .width(Fill)
                 .height(ROW)
                 .padding([6, 8])

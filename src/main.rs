@@ -1,17 +1,22 @@
 #![forbid(unsafe_code)]
 
+mod background;
 mod bar;
 mod calendar;
+mod config;
 mod ipc;
 mod launcher;
+mod niri;
 mod palette;
 mod session;
+mod sky;
 mod tray;
+mod wallpaper;
 mod workspaces;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use iced::widget::{container, mouse_area, opaque, pin, responsive, space, stack};
@@ -57,7 +62,7 @@ fn run() -> Result<(), Error> {
         Shell::update,
         Shell::view,
     )
-    .theme(palette::theme())
+    .theme(Shell::theme)
     .style(|_, _| theme::Style {
         background_color: Color::TRANSPARENT,
         text_color: palette::TEXT,
@@ -81,9 +86,15 @@ fn run() -> Result<(), Error> {
 }
 
 struct Shell {
+    background: background::State,
+    niri: niri::State,
+    settings: config::Settings,
+    wallpapers: wallpaper::State,
     events: shell::ShellReceiver,
     bars: HashMap<window::Id, bar::State>,
     clock: String,
+    sky: sky::Today,
+    reveal: Option<(Instant, f32)>,
     workspaces: workspaces::Snapshot,
     tray: Option<Arc<Client>>,
     items: Vec<tray::Item>,
@@ -164,6 +175,10 @@ async fn focused_output() -> Option<String> {
 #[to_exwlshell_message]
 #[derive(Debug, Clone)]
 enum Message {
+    Background(background::Message),
+    Niri(niri::Message),
+    Settings(config::Settings),
+    Wallpaper(wallpaper::Sample),
     Command(ipc::Command),
     Target(window::Id, Option<String>),
     CatalogLoaded(launcher::Scan),
@@ -172,7 +187,8 @@ enum Message {
     Unfocused(window::Id),
     Workspaces(workspaces::Snapshot),
     Focus(u64),
-    Clock(String),
+    Clock(chrono::DateTime<chrono::Local>),
+    Frame(Instant),
     Opened(window::Id),
     Closed(window::Id),
     Associated(window::Id, Option<bar::Output>),
@@ -191,7 +207,12 @@ enum Message {
 
 impl Shell {
     fn new(events: shell::ShellReceiver) -> Self {
+        let now = chrono::Local::now();
         Self {
+            settings: config::Settings::default(),
+            background: background::State::default(),
+            niri: niri::State::default(),
+            wallpapers: wallpaper::State::default(),
             events,
             tray: None,
             items: Vec::new(),
@@ -202,12 +223,51 @@ impl Shell {
             apps: launcher::State::default(),
             bars: HashMap::new(),
             workspaces: workspaces::Snapshot::default(),
-            clock: bar::now(),
+            clock: bar::format_clock(now.naive_local()),
+            sky: sky::Today::new(now, None),
+            reveal: None,
         }
+    }
+
+    fn theme(&self, id: window::Id) -> iced::Theme {
+        if self.settings.background().is_some() {
+            return self.background.accent().theme();
+        }
+        let parent = self
+            .menu
+            .as_ref()
+            .filter(|popup| popup.id == id)
+            .map_or(id, |popup| popup.parent);
+        let output = self
+            .launcher
+            .as_ref()
+            .filter(|launcher| launcher.id == id)
+            .map(|launcher| &launcher.output)
+            .or_else(|| self.bars.get(&parent)?.output.as_ref());
+        output
+            .and_then(|output| output.name.as_deref())
+            .map(|name| self.wallpapers.get(name))
+            .unwrap_or_default()
+            .theme()
     }
 
     fn subscription(&self, listener: ipc::Listener) -> Subscription<Message> {
         Subscription::batch([
+            if self.apps.animating()
+                || self.reveal.is_some()
+                || self.bars.values().any(bar::State::animating)
+            {
+                iced::time::every(Duration::from_millis(16)).map(Message::Frame)
+            } else {
+                Subscription::none()
+            },
+            Subscription::run(config::listen).map(Message::Settings),
+            if self.settings.background().is_some() {
+                iced::time::every(Duration::from_secs(1))
+                    .map(|_| Message::Background(background::Message::Poll))
+            } else {
+                self.wallpapers.subscription().map(Message::Wallpaper)
+            },
             Subscription::run_with(listener, ipc::listen).map(Message::Command),
             Subscription::run(workspaces::listen).map(Message::Workspaces),
             Subscription::run(tray::listen),
@@ -217,6 +277,20 @@ impl Shell {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
                     ..
                 }) => Some(Message::Launcher(source, launcher::Message::Close)),
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::ArrowUp),
+                    modifiers,
+                    ..
+                }) if modifiers.is_empty() => {
+                    Some(Message::Launcher(source, launcher::Message::Previous))
+                }
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::ArrowDown),
+                    modifiers,
+                    ..
+                }) if modifiers.is_empty() => {
+                    Some(Message::Launcher(source, launcher::Message::Next))
+                }
                 _ => None,
             }),
             self.menu.as_ref().map_or_else(Subscription::none, |menu| {
@@ -295,10 +369,14 @@ impl Shell {
                     .map(move |message| Message::Menu(id, message));
                 (Content::Tray(state), notify)
             }
-            Menu::Calendar => (
-                Content::Calendar(calendar::State::new(chrono::Local::now().date_naive())),
-                Task::none(),
-            ),
+            Menu::Calendar => {
+                let now = chrono::Local::now();
+                self.refresh_clock(now);
+                (
+                    Content::Calendar(calendar::State::new(now.date_naive())),
+                    Task::none(),
+                )
+            }
             Menu::Session => (Content::Session(session::State::default()), Task::none()),
         };
         self.menu = Some(Popup {
@@ -311,6 +389,7 @@ impl Shell {
     }
 
     fn close_menu(&mut self) -> Task<Message> {
+        self.reveal = None;
         let Some(menu) = self.menu.take() else {
             return Task::none();
         };
@@ -366,6 +445,7 @@ impl Shell {
     }
 
     fn hide_launcher(&mut self) -> Task<Message> {
+        self.apps.reset_motion();
         self.resolving = None;
         let Some(launcher) = self.launcher.take() else {
             return Task::none();
@@ -376,8 +456,72 @@ impl Shell {
         window::close(launcher.id)
     }
 
+    fn sync_outputs(&mut self) -> Task<Message> {
+        let outputs = self
+            .bars
+            .values()
+            .filter_map(|bar| {
+                let output = bar.output.as_ref()?;
+                Some((output.id, output.name.clone()?))
+            })
+            .collect::<Vec<_>>();
+        let settings = self.settings.background();
+        let surfaces = self
+            .background
+            .sync(settings, &outputs, &mut self.cancelled);
+        self.wallpapers.track(if settings.is_some() {
+            Vec::new()
+        } else {
+            outputs
+        });
+        surfaces
+    }
+
+    fn sync_colors(&mut self) -> Task<Message> {
+        let accent = if self.settings.background().is_some() {
+            self.background.accent()
+        } else {
+            self.workspaces
+                .focused_output()
+                .map(|name| self.wallpapers.get(name))
+                .unwrap_or_default()
+        };
+        self.niri
+            .sync(self.settings.sync_niri, accent)
+            .map(Message::Niri)
+    }
+
+    fn refresh_clock(&mut self, now: chrono::DateTime<chrono::Local>) {
+        self.clock = bar::format_clock(now.naive_local());
+        self.sky.refresh(now, self.settings.location());
+        if let Some(Popup {
+            content: Content::Calendar(state),
+            ..
+        }) = self.menu.as_mut()
+        {
+            state.refresh(now.date_naive());
+        }
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Niri(message) => return self.niri.update(message).map(Message::Niri),
+            Message::Background(background::Message::Poll) => return self.sync_outputs(),
+            Message::Background(message) => {
+                let task = self.background.update(message).map(Message::Background);
+                return Task::batch([task, self.sync_colors()]);
+            }
+            Message::Wallpaper(sample) => {
+                self.wallpapers.update(sample);
+                if self.settings.sync_niri {
+                    return self.sync_colors();
+                }
+            }
+            Message::Settings(settings) => {
+                self.settings = settings;
+                self.refresh_clock(chrono::Local::now());
+                return Task::batch([self.sync_outputs(), self.sync_colors()]);
+            }
             Message::Command(ipc::Command::Quit) => return iced::exit(),
             Message::Command(ipc::Command::TOGGLE)
                 if self.launcher.is_some() || self.resolving.is_some() =>
@@ -425,7 +569,24 @@ impl Shell {
                     return self.close_menu();
                 }
             }
-            Message::Workspaces(workspaces) => self.workspaces = workspaces,
+            Message::Workspaces(workspaces) => {
+                let now = Instant::now();
+                for bar in self.bars.values_mut() {
+                    let name = bar
+                        .output
+                        .as_ref()
+                        .and_then(|output| output.name.as_deref());
+                    bar.transition(
+                        self.workspaces.for_output(name),
+                        workspaces.for_output(name),
+                        now,
+                    );
+                }
+                self.workspaces = workspaces;
+                if self.settings.sync_niri {
+                    return self.sync_colors();
+                }
+            }
             Message::Focus(id) => {
                 return Task::perform(workspaces::focus(id), |_| Message::Done);
             }
@@ -496,17 +657,26 @@ impl Shell {
                         .map(move |message| Message::Menu(id, message));
                 }
             }
-            Message::Clock(clock) => {
-                self.clock = clock;
-                if let Some(Popup {
-                    content: Content::Calendar(state),
-                    ..
-                }) = self.menu.as_mut()
-                {
-                    state.refresh(chrono::Local::now().date_naive());
+            Message::Clock(now) => self.refresh_clock(now),
+            Message::Frame(now) => {
+                self.apps.tick(now);
+                for bar in self.bars.values_mut() {
+                    bar.tick(now);
+                }
+                if let Some((start, height)) = &mut self.reveal {
+                    let t = now.saturating_duration_since(*start).as_secs_f32() / 0.18;
+                    if t >= 1. {
+                        self.reveal = None;
+                    } else {
+                        *height = 600. * (1. - (1. - t).powi(3));
+                    }
                 }
             }
             Message::Opened(id) => {
+                if self.background.owns(id) {
+                    self.background.opened(id);
+                    return Task::none();
+                }
                 if self.cancelled.remove(&id) {
                     return window::close(id);
                 }
@@ -516,26 +686,45 @@ impl Shell {
                 }
                 if let Some(menu) = self.menu.as_mut().filter(|menu| menu.id == id) {
                     menu.opened = true;
+                    if matches!(menu.content, Content::Calendar(_)) {
+                        self.reveal = Some((Instant::now(), 1.));
+                    }
                 } else {
                     self.bars.entry(id).or_default();
                 }
             }
             Message::Closed(id) => {
+                if self.background.owns(id) {
+                    self.background.closed(id);
+                    return Task::none();
+                }
                 self.cancelled.remove(&id);
-                self.bars.remove(&id);
+                let surfaces = if self.bars.remove(&id).is_some() {
+                    self.sync_outputs()
+                } else {
+                    Task::none()
+                };
                 if self.launcher.as_ref().is_some_and(|l| l.id == id) {
                     self.launcher = None;
+                    self.apps.reset_motion();
                 }
                 if let Some(menu) = &self.menu {
                     if menu.parent == id {
-                        return self.close_menu();
+                        return Task::batch([surfaces, self.close_menu()]);
                     }
                     if menu.id == id {
                         self.menu = None;
+                        self.reveal = None;
                     }
                 }
+                return surfaces;
             }
             Message::Associated(id, output) => {
+                if self.background.owns(id) {
+                    return self
+                        .background
+                        .associated(id, output.as_ref(), &mut self.cancelled);
+                }
                 if let Some(launcher) = self.launcher.as_mut().filter(|l| l.id == id) {
                     if output.as_ref().is_none_or(|o| {
                         o.id != launcher.output.id || o.name != launcher.output.name
@@ -558,16 +747,28 @@ impl Shell {
                 if let Some(state) = self.bars.get_mut(&id) {
                     let changed =
                         state.output.as_ref().map(|o| o.id) != output.as_ref().map(|o| o.id);
-                    state.output = output;
-                    if changed && self.menu.as_ref().is_some_and(|menu| menu.parent == id) {
-                        return self.close_menu();
+                    if changed
+                        || state.output.as_ref().map(|o| &o.name)
+                            != output.as_ref().map(|o| &o.name)
+                    {
+                        state.reset_motion();
                     }
+                    state.output = output;
+                    let surfaces = self.sync_outputs();
+                    if changed && self.menu.as_ref().is_some_and(|menu| menu.parent == id) {
+                        return Task::batch([surfaces, self.close_menu()]);
+                    }
+                    return surfaces;
                 }
             }
             Message::Updated(output) => {
                 for state in self.bars.values_mut().filter(|state| state.on(output.id)) {
+                    if state.output.as_ref().is_some_and(|o| o.name != output.name) {
+                        state.reset_motion();
+                    }
                     state.output = Some(output.clone());
                 }
+                return self.sync_outputs();
             }
             Message::Removed(id) => {
                 let close = self
@@ -576,14 +777,17 @@ impl Shell {
                     .and_then(|menu| self.bars.get(&menu.parent))
                     .is_some_and(|bar| bar.on(id));
                 for state in self.bars.values_mut().filter(|state| state.on(id)) {
+                    state.reset_motion();
                     state.output = None;
                 }
+                let surfaces = self.sync_outputs();
                 if self.launcher.as_ref().is_some_and(|l| l.output.id == id) {
-                    return self.hide_launcher();
+                    return Task::batch([surfaces, self.hide_launcher()]);
                 }
                 if close {
-                    return self.close_menu();
+                    return Task::batch([surfaces, self.close_menu()]);
                 }
+                return surfaces;
             }
             Message::Measured(id, measurement) => {
                 if let Some(state) = self.bars.get_mut(&id) {
@@ -597,8 +801,15 @@ impl Shell {
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if self.background.owns(id) {
+            return self.background.view();
+        }
         if self.launcher.as_ref().is_some_and(|l| l.id == id) {
             let backdrop = backdrop(Message::Launcher(id, launcher::Message::Close));
+            let dim = container(space())
+                .width(iced::Fill)
+                .height(iced::Fill)
+                .style(|_| container::background(iced::color!(0x0b0c0b, 0.46)));
             let panel = container(opaque(
                 self.apps
                     .view()
@@ -606,7 +817,7 @@ impl Shell {
             ))
             .padding([48, 16])
             .center(iced::Fill);
-            return stack![backdrop, panel].into();
+            return stack![dim, backdrop, panel].into();
         }
         if let Some(popup) = self.menu.as_ref().filter(|menu| menu.id == id) {
             let menu = match &popup.content {
@@ -614,7 +825,10 @@ impl Shell {
                 Content::Calendar(state) => {
                     let panel = container(opaque(
                         state
-                            .view()
+                            .view(
+                                &self.sky,
+                                self.reveal.map_or(f32::INFINITY, |(_, height)| height),
+                            )
                             .map(move |message| Message::Calendar(id, message)),
                     ))
                     .padding(iced::Padding::new(4.).top(bar::HEIGHT as f32))
@@ -662,11 +876,12 @@ impl Shell {
             .output
             .as_ref()
             .and_then(|output| output.name.as_deref());
-        bar::view(
+        bar.view(
             id,
             &self.clock,
             self.workspaces.for_output(output),
             &self.items,
+            self.sky.moon(),
         )
     }
 }

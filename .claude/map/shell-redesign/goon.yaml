@@ -1,0 +1,41 @@
+project: acul-shell
+description: Rust and iced shell redesign for niri
+repo: acul009/acul-shell
+milestone: none
+default_branch: master
+handoff:
+  dir: .claude/map/shell-redesign
+  prefix: SESSION_HANDOFF
+workspace:
+  - name: acul-shell
+    path: "."
+    role: "binary — multi-output bar, launcher, calendar and session controls"
+checklist:
+  quick:
+    - cargo check --locked --all-targets
+    - cargo test --locked
+  verify:
+    - cargo fmt --check
+    - cargo check --locked --all-targets
+    - cargo test --locked --all-targets
+    - cargo build --locked --release
+  lint:
+    - cargo clippy --locked --all-targets -- -D warnings
+key_files:
+  - AGENTS.md
+  - .claude/map/shell-redesign/MAP_PLAN.md
+  - .claude/map/shell-redesign/SESSION_HANDOFF.md
+  - Cargo.toml
+  - src/main.rs
+  - src/bar.rs
+  - src/palette.rs
+  - src/workspaces.rs
+  - src/calendar.rs
+  - src/tray.rs
+  - src/launcher.rs
+  - src/session.rs
+workflow:
+  - Verify entry conditions for the next pending phase.
+  - Keep the tray in its own container and leave launcher click behavior intact.
+  - Use isolated compositor checks. Never test live power actions or edit user startup.
+  - Report manual checks separately. Commit or push only on request.

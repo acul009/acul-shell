@@ -11,7 +11,10 @@ freedesktop-icons = "0.4.0"
 iced = { version = "0.14.0", features = ["image", "svg", "tokio"] }
 iced_exwlshell = "0.21.4"
 iced_wayland_subscriber = "0.21.4"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 niri-ipc = "26.4"
+serde = { version = "1", features = ["derive"] }
 system-tray = "0.8.9"
 thiserror = "2.0.21"
 tokio = { version = "1.55.0", features = ["net", "sync"] }
+toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }

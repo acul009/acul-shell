@@ -1,15 +1,17 @@
 //! Per-output status bar and Wayland input regions.
-use crate::palette;
-use std::time::Duration;
+mod constellation;
 
-use chrono::{Datelike, Local, NaiveDateTime};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Datelike, Local, NaiveDateTime};
 use iced::futures::{SinkExt, Stream};
 use iced::widget::{button, container, row, scrollable, sensor, space, svg, text};
 use iced::{Center, Element, Fill, Task, border, window};
 use iced_exwlshell::actions::RegionActionCB;
 use iced_wayland_subscriber::ExWlOutputInfo;
+use niri_ipc::Workspace;
 
-use crate::{Menu, Message, tray};
+use crate::{Menu, Message, palette, tray};
 
 /// Logical height reserved on each display.
 pub const HEIGHT: u32 = 40;
@@ -47,6 +49,7 @@ pub struct State {
     left: Option<f32>,
     right: Option<f32>,
     offset: f32,
+    motion: Option<constellation::Motion>,
 }
 
 /// Layout and scroll changes that affect hit testing or popup placement.
@@ -60,6 +63,43 @@ pub enum Measurement {
 }
 
 impl State {
+    /// Only changes of active workspace in an unchanged local strip travel.
+    pub fn transition(&mut self, before: &[Workspace], after: &[Workspace], now: Instant) {
+        if !before.iter().map(|w| w.id).eq(after.iter().map(|w| w.id)) {
+            self.reset_motion();
+            return;
+        }
+        let (Some(from), Some(to)) = (
+            before.iter().position(|w| w.is_active),
+            after.iter().position(|w| w.is_active),
+        ) else {
+            self.reset_motion();
+            return;
+        };
+        if from != to {
+            self.motion = constellation::Motion::start(self.motion.take(), from, to, now);
+        }
+    }
+
+    /// Whether this bar needs another frame.
+    pub fn animating(&self) -> bool {
+        self.motion.is_some()
+    }
+
+    /// Drop the animation as soon as the static halo can take over.
+    pub fn tick(&mut self, now: Instant) {
+        if let Some(motion) = &mut self.motion
+            && motion.finished(now)
+        {
+            self.reset_motion();
+        }
+    }
+
+    /// Discard positions relative to a previous output or workspace layout.
+    pub fn reset_motion(&mut self) {
+        self.motion = None;
+    }
+
     /// Horizontal tray anchor in bar coordinates, accounting for scrolling.
     pub fn icon_x(&self, index: usize) -> Option<i32> {
         let start = self.width? - TRAY_END as f32 - self.right? + PADDING as f32;
@@ -134,34 +174,28 @@ fn centered(width: f32, center: f32) -> (i32, i32) {
     (left, right - left)
 }
 
-/// Initial local clock label before the first subscription event.
-pub fn now() -> String {
-    format_clock(Local::now().naive_local())
-}
-
-fn format_clock(time: NaiveDateTime) -> String {
+/// German weekday and local 24-hour time for the shared clock sample.
+pub fn format_clock(time: NaiveDateTime) -> String {
     let day = crate::calendar::WEEKDAYS[time.weekday().num_days_from_monday() as usize];
     format!("{day} {}", time.format("%d.%m.%Y | %H:%M"))
 }
 
-/// Emit only changes to the displayed time.
-pub fn clock() -> impl Stream<Item = String> {
-    iced::stream::channel(
-        1,
-        |mut output: iced::futures::channel::mpsc::Sender<String>| async move {
-            let mut last = String::new();
-            loop {
-                let time = now();
-                if time != last {
-                    if output.send(time.clone()).await.is_err() {
-                        break;
-                    }
-                    last = time;
+/// Track absolute minutes and timezone changes, including repeated local hours.
+pub fn clock() -> impl Stream<Item = DateTime<Local>> {
+    iced::stream::channel(1, async move |mut output| {
+        let mut last = None;
+        loop {
+            let time = Local::now();
+            let minute = (time.timestamp().div_euclid(60), *time.offset());
+            if last != Some(minute) {
+                if output.send(time).await.is_err() {
+                    break;
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                last = Some(minute);
             }
-        },
-    )
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
 }
 
 fn pill<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -184,6 +218,7 @@ fn menu_button<'a>(
         .padding(PADDING as u16)
         .height(BOX_SIZE as f32)
         .style(|_, status| button::Style {
+            text_color: palette::TEXT,
             background: Some(
                 match status {
                     button::Status::Hovered | button::Status::Pressed => palette::HOVER,
@@ -195,39 +230,6 @@ fn menu_button<'a>(
             ..Default::default()
         })
         .on_press(Message::OpenMenu(id, menu))
-}
-
-fn workspace_buttons(workspaces: &[niri_ipc::Workspace]) -> Element<'_, Message> {
-    let buttons = row(workspaces.iter().map(|workspace| {
-        let active = workspace.is_active;
-        button(
-            text(workspace.idx.to_string())
-                .size(14)
-                .line_height(iced::Pixels(18.))
-                .center()
-                .width(Fill),
-        )
-        .padding(3)
-        .height(CONTENT_SIZE as f32)
-        .width(if workspace.idx >= 100 { 36 } else { 28 })
-        .style(move |theme, status| {
-            let mut style = if active {
-                button::Style {
-                    background: Some(palette::SAGE.into()),
-                    text_color: palette::ON_SAGE,
-                    ..Default::default()
-                }
-            } else {
-                button::subtle(theme, status)
-            };
-            style.border = style.border.rounded(7);
-            style
-        })
-        .on_press(Message::Focus(workspace.id))
-        .into()
-    }))
-    .spacing(3);
-    pill(scrollable(buttons).horizontal())
 }
 
 fn side<'a>(
@@ -247,61 +249,77 @@ fn side<'a>(
         .into()
 }
 
-/// Lay out the workspace strip and tray around the centered clock.
-pub fn view<'a>(
-    id: window::Id,
-    clock: &'a str,
-    workspaces: &'a [niri_ipc::Workspace],
-    items: &'a [tray::Item],
-) -> Element<'a, Message> {
-    let left = side(
-        id,
-        (!workspaces.is_empty()).then(|| workspace_buttons(workspaces)),
-        Measurement::Left,
-    );
-    let center = sensor(menu_button(
-        id,
-        Menu::Calendar,
-        text(clock)
-            .size(15)
-            .height(CONTENT_SIZE as f32)
+impl State {
+    /// Lay out the workspace strip and tray around the centered clock.
+    pub fn view<'a>(
+        &self,
+        id: window::Id,
+        clock: &'a str,
+        workspaces: &'a [Workspace],
+        items: &'a [tray::Item],
+        moon: svg::Handle,
+    ) -> Element<'a, Message> {
+        let left = side(
+            id,
+            (!workspaces.is_empty()).then(|| {
+                let halo = self.motion.as_ref().map(constellation::Motion::position);
+                pill(scrollable(constellation::view(workspaces, halo)).horizontal())
+            }),
+            Measurement::Left,
+        );
+        let center = sensor(menu_button(
+            id,
+            Menu::Calendar,
+            row![
+                svg(moon).width(ICON_SIZE as f32).height(ICON_SIZE as f32),
+                text(clock)
+                    .size(15)
+                    .font(iced::Font {
+                        weight: iced::font::Weight::Medium,
+                        ..iced::Font::default()
+                    })
+                    .height(CONTENT_SIZE as f32)
+                    .align_y(Center)
+            ]
+            .spacing(6)
             .align_y(Center),
-    ))
-    .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
-    .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
-    let icons = (!items.is_empty()).then(|| {
-        pill(
-            scrollable(tray::view(id, items))
-                .horizontal()
-                .on_scroll(move |viewport| {
-                    Message::Measured(id, Measurement::Offset(viewport.absolute_offset().x))
-                }),
+        ))
+        .on_show(move |s| Message::Measured(id, Measurement::Center(s.width)))
+        .on_resize(move |s| Message::Measured(id, Measurement::Center(s.width)));
+        let icons = (!items.is_empty()).then(|| {
+            pill(
+                scrollable(tray::view(id, items))
+                    .horizontal()
+                    .on_scroll(move |viewport| {
+                        Message::Measured(id, Measurement::Offset(viewport.absolute_offset().x))
+                    }),
+            )
+        });
+        let tray = side(id, icons, Measurement::Right);
+        let icon = svg(svg::Handle::from_memory(
+            include_bytes!("session.svg").as_slice(),
+        ))
+        .width(ICON_SIZE as f32)
+        .height(ICON_SIZE as f32);
+        let session =
+            menu_button(id, Menu::Session, container(icon).center(Fill)).width(BOX_SIZE as f32);
+        let right = row![container(tray).align_right(Fill).clip(true), session]
+            .spacing(GAP as f32)
+            .width(Fill);
+        sensor(
+            row![
+                container(left).width(Fill).clip(true),
+                center,
+                container(right).width(Fill).clip(true)
+            ]
+            .spacing(GAP as f32)
+            .padding(INSET as u16)
+            .width(Fill),
         )
-    });
-    let tray = side(id, icons, Measurement::Right);
-    let icon = svg(svg::Handle::from_memory(
-        include_bytes!("session.svg").as_slice(),
-    ))
-    .width(ICON_SIZE as f32)
-    .height(ICON_SIZE as f32);
-    let session =
-        menu_button(id, Menu::Session, container(icon).center(Fill)).width(BOX_SIZE as f32);
-    let right = row![container(tray).align_right(Fill).clip(true), session]
-        .spacing(GAP as f32)
-        .width(Fill);
-    sensor(
-        row![
-            container(left).width(Fill).clip(true),
-            center,
-            container(right).width(Fill).clip(true)
-        ]
-        .spacing(GAP as f32)
-        .padding(INSET as u16)
-        .width(Fill),
-    )
-    .on_show(move |s| Message::Measured(id, Measurement::Bar(s.width)))
-    .on_resize(move |s| Message::Measured(id, Measurement::Bar(s.width)))
-    .into()
+        .on_show(move |s| Message::Measured(id, Measurement::Bar(s.width)))
+        .on_resize(move |s| Message::Measured(id, Measurement::Bar(s.width)))
+        .into()
+    }
 }
 
 #[cfg(test)]

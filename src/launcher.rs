@@ -1,6 +1,6 @@
-//! Application grid adapted from Baka Launcher (see launcher/LICENSE).
-use crate::palette;
+//! Application launcher adapted from Baka Launcher (see launcher/LICENSE).
 mod calculator;
+mod carousel;
 mod catalog;
 mod entry;
 mod launch;
@@ -10,12 +10,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::widget::{
-    button, column, container, grid, image, operation, scrollable, svg, text, text_input,
+    button, column, container, image, operation, scrollable, stack, svg, text, text_input,
 };
-use iced::{Border, Center, Element, Fill, Task, border};
+use iced::{Element, Fill, Task, border, mouse};
+
+use crate::palette;
 
 const SEARCH: &str = "launcher-search";
-const GRID: &str = "launcher-results";
 
 const RELOAD_AFTER: Duration = Duration::from_secs(60);
 /// Scans can complete after the launcher window has been replaced.
@@ -29,6 +30,9 @@ pub struct State {
     calculation: Option<String>,
     tiles: Vec<Tile>,
     visible: Vec<usize>,
+    selected: Option<usize>,
+    motion: Option<carousel::Motion>,
+    wheel: f32,
     loading: bool,
     launching: bool,
     error: Option<String>,
@@ -49,6 +53,9 @@ enum Icon {
 pub enum Message {
     Query(String),
     Submit,
+    Previous,
+    Next,
+    Wheel(mouse::ScrollDelta),
     Close,
     Copy(String),
     Launch(usize),
@@ -64,6 +71,9 @@ impl State {
     /// Reset the query and start a scan only when the cache is stale.
     pub fn open(&mut self) -> Task<Scan> {
         self.query.clear();
+        self.selected = None;
+        self.reset_motion();
+        self.wheel = 0.;
         self.calculation = None;
         self.launching = false;
         self.error = None;
@@ -98,15 +108,28 @@ impl State {
                 if !self.tiles.is_empty() {
                     self.error = None;
                 }
-                operation::snap_to(GRID, scrollable::RelativeOffset::START)
+                Task::none()
+            }
+            Message::Previous => {
+                self.navigate(-1, Instant::now());
+                Task::none()
+            }
+            Message::Next => {
+                self.navigate(1, Instant::now());
+                Task::none()
+            }
+            Message::Wheel(delta) => {
+                let steps = carousel::scroll(&mut self.wheel, delta);
+                self.navigate(steps, Instant::now());
+                Task::none()
             }
             Message::Submit => {
                 if let Some(result) = &self.calculation {
                     return iced::clipboard::write(result.clone())
                         .chain(Task::done(Message::Close));
                 }
-                match self.visible.first() {
-                    Some(&index) => self.launch(index),
+                match self.selected_tile() {
+                    Some(index) => self.launch(index),
                     None => Task::none(),
                 }
             }
@@ -167,9 +190,54 @@ impl State {
         } else {
             self.visible = search::order(self.tiles.iter().map(|tile| &tile.entry), &self.query);
         }
+        self.selected = (!self.visible.is_empty()).then_some(0);
+        self.reset_motion();
+        self.wheel = 0.;
+    }
+
+    fn navigate(&mut self, step: isize, now: Instant) {
+        let Some(position) = self.selected else {
+            return;
+        };
+        let target = position
+            .saturating_add_signed(step)
+            .min(self.visible.len() - 1);
+        if target != position {
+            let from = self
+                .motion
+                .as_ref()
+                .map_or(position as f32, |motion| motion.center(now));
+            self.selected = Some(target);
+            self.motion = carousel::Motion::start(from, target, now);
+        }
+    }
+
+    /// Subscribe to animation frames only while the strip is moving.
+    pub fn animating(&self) -> bool {
+        self.motion.is_some()
+    }
+
+    /// Advance the visual position independently of the selected launch target.
+    pub fn tick(&mut self, now: Instant) {
+        if let Some(motion) = &mut self.motion
+            && motion.advance(now)
+        {
+            self.reset_motion();
+        }
+    }
+
+    /// A closed surface leaves the catalog cached, without pending transitions.
+    pub fn reset_motion(&mut self) {
+        self.motion = None;
+    }
+
+    fn selected_tile(&self) -> Option<usize> {
+        self.visible.get(self.selected?).copied()
     }
 
     fn launch(&mut self, index: usize) -> Task<Message> {
+        // Catalog reloads hide the tiles. If search results change during a click,
+        // keep iced's normal release behavior without tracking the press-time app.
         if self.launching || !self.visible.contains(&index) {
             return Task::none();
         }
@@ -187,61 +255,35 @@ impl State {
         )
     }
 
-    fn tile(&self, index: usize) -> Element<'_, Message> {
-        let icon: Element<'_, Message> = match &self.tiles[index].icon {
-            Icon::Svg(handle) => svg(handle.clone()).width(42).height(42).into(),
-            Icon::Raster(handle) => image(handle.clone()).width(42).height(42).into(),
-        };
-        let first = self.visible.first() == Some(&index);
-        let label = text(&self.tiles[index].entry.name)
-            .size(14)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .width(Fill)
-            .height(54)
-            .align_x(Center);
-        button(column![icon, label].align_x(Center).spacing(8))
-            .style(move |_, status| button::Style {
-                background: Some(
-                    match status {
-                        button::Status::Hovered | button::Status::Pressed => palette::HOVER,
-                        _ if first => palette::HOVER,
-                        _ => palette::PANEL,
-                    }
-                    .into(),
-                ),
-                text_color: palette::TEXT,
-                border: Border {
-                    color: if first { palette::SAGE } else { palette::EDGE },
-                    width: 1.,
-                    radius: 9.into(),
-                },
-                ..Default::default()
-            })
-            .width(Fill)
-            .height(126)
-            .padding(10)
-            .clip(true)
-            .on_press_maybe((!self.launching).then_some(Message::Launch(index)))
-            .into()
-    }
-
-    /// Show the calculation or ordered application grid for the current query.
+    /// Show the calculation or application carousel for the current query.
     pub fn view(&self) -> Element<'_, Message> {
         let search = text_input("Search applications or calculate", &self.query)
             .id(SEARCH)
+            .style(|theme, status| {
+                let mut style = text_input::default(theme, status);
+                style.background = palette::HOVER.into();
+                style.border = style.border.rounded(10);
+                style
+            })
             .padding(14)
             .size(17)
             .on_input(Message::Query)
             .on_submit(Message::Submit);
         let mut body = column![search].spacing(16);
         if let Some(result) = &self.calculation {
-            body = body.push(
+            body = body.push(scrollable(
                 button(
                     column![
-                        text(result)
-                            .size(32)
+                        text(&self.query)
+                            .size(23)
+                            .color(palette::MUTED)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                        text(format!("= {result}"))
+                            .size(52)
                             .wrapping(text::Wrapping::WordOrGlyph)
-                            .color(palette::SAGE),
+                            .style(|theme: &iced::Theme| text::Style {
+                                color: Some(theme.palette().primary)
+                            }),
                         text("Click to copy · Enter to copy and close")
                             .size(14)
                             .color(palette::MUTED),
@@ -253,7 +295,7 @@ impl State {
                 .width(Fill)
                 .style(button::subtle)
                 .on_press(Message::Copy(result.clone())),
-            );
+            ));
         } else if let Some(error) = &self.error {
             body = body.push(text(error).size(14).color(palette::ERROR));
         } else if self.loading {
@@ -265,19 +307,21 @@ impl State {
                 "No matching applications"
             }));
         }
-        if !self.visible.is_empty() {
-            let apps = grid(self.visible.iter().map(|&index| self.tile(index)))
-                .fluid(150)
-                .height(iced::Shrink)
-                .spacing(8);
-            body = body.push(scrollable(apps).spacing(8).height(Fill).id(GRID));
+        if let Some(position) = self.selected {
+            body = body.push(carousel::view(self, position));
         }
-        container(body)
+        static LINES: std::sync::LazyLock<svg::Handle> = std::sync::LazyLock::new(|| {
+            svg::Handle::from_memory(include_bytes!("launcher/contours.svg").as_slice())
+        });
+        let lines = svg(LINES.clone())
             .width(Fill)
             .height(Fill)
-            .padding(22)
-            .max_width(1000)
-            .max_height(650)
+            .content_fit(iced::ContentFit::Fill);
+        container(stack![lines, container(body).padding(22).width(Fill).height(Fill)].clip(true))
+            .width(Fill)
+            .height(Fill)
+            .max_width(850)
+            .max_height(456)
             .style(|_| container::background(palette::PANEL).border(border::rounded(18)))
             .into()
     }
@@ -305,6 +349,59 @@ mod tests {
         let _ = state.open();
         state.loaded(Ok(Arc::new(vec![app("Zulu"), app("Alpha")])));
         state
+    }
+
+    #[test]
+    fn animation_stops_on_completion_close_and_query_changes() {
+        let mut state = loaded();
+        let now = std::time::Instant::now();
+        state.navigate(1, now);
+        assert!(state.animating());
+        assert_eq!(state.selected_tile(), Some(0));
+        state.tick(now + std::time::Duration::from_secs(1));
+        assert!(!state.animating());
+        let _ = state.update(Message::Previous);
+        assert!(state.animating());
+        state.reset_motion();
+        assert!(!state.animating());
+        let _ = state.update(Message::Next);
+        assert!(state.animating());
+        let _ = state.update(Message::Query("2+2".into()));
+        assert!(!state.animating());
+        assert_eq!(state.selected_tile(), None);
+    }
+
+    #[test]
+    fn selection_tracks_sorted_positions_and_clamps_at_the_edges() {
+        let mut state = loaded();
+        assert_eq!(state.selected_tile(), Some(1));
+        let _ = state.update(Message::Previous);
+        assert_eq!(state.selected_tile(), Some(1));
+        let _ = state.update(Message::Next);
+        let _ = state.update(Message::Next);
+        assert_eq!(state.selected_tile(), Some(0));
+        assert!(state.animating());
+        let _ = state.view();
+        assert_eq!(state.update(Message::Submit).units(), 1);
+        assert_eq!(state.update(Message::Submit).units(), 0);
+    }
+
+    #[test]
+    fn filtering_reopening_and_rescanning_reset_selection() {
+        let mut state = loaded();
+        let _ = state.update(Message::Next);
+        let _ = state.open();
+        assert_eq!(state.selected_tile(), Some(1));
+        let _ = state.update(Message::Next);
+        state.loaded(Ok(Arc::new(vec![app("Beta")])));
+        assert_eq!(state.selected_tile(), Some(0));
+        let _ = state.update(Message::Next);
+        assert_eq!(state.selected_tile(), Some(0));
+        for query in ["missing", "2 + 3"] {
+            let _ = state.update(Message::Query(query.into()));
+            let _ = state.update(Message::Next);
+            assert_eq!(state.selected_tile(), None);
+        }
     }
 
     #[test]

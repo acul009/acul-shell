@@ -164,7 +164,7 @@ impl State {
                             let mut style = button::subtle(theme, status);
                             if selected {
                                 style.background = Some(palette::HOVER.into());
-                                style.text_color = palette::SAGE;
+                                style.text_color = theme.palette().primary;
                             }
                             style.border = border::rounded(7);
                             style
