@@ -1,5 +1,6 @@
 //! Noninteractive Wayland backgrounds sharing one synchronized image rotation.
 mod files;
+mod selection;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -36,7 +37,7 @@ pub enum Message {
     Poll,
     Warmed(u64, bool),
     Decoded(u64, files::Decoded),
-    Failed(u64, Option<PathBuf>),
+    Failed(u64),
     Allocated(
         u64,
         palette::Scheme,
@@ -295,11 +296,11 @@ impl Rotation {
                 Ok(Ok(decoded)) => Message::Decoded(generation, decoded),
                 Ok(Err(error)) => {
                     eprintln!("Wallpaper: {error}");
-                    Message::Failed(generation, error.resume_after().map(PathBuf::from))
+                    Message::Failed(generation)
                 }
                 Err(error) => {
                     eprintln!("Wallpaper worker: {error}");
-                    Message::Failed(generation, None)
+                    Message::Failed(generation)
                 }
             }
         })
@@ -328,11 +329,7 @@ impl Rotation {
                 return image::allocate(handle)
                     .map(move |result| Message::Allocated(generation, scheme, result));
             }
-            Message::Failed(generation, resume) if generation == self.generation => {
-                if resume.is_some() {
-                    self.cursor = resume;
-                }
-            }
+            Message::Failed(generation) if generation == self.generation => {}
             Message::Allocated(generation, scheme, result) if generation == self.generation => {
                 match result {
                     Ok(allocation) => {
@@ -457,7 +454,7 @@ mod tests {
         assert!(rotation.pending.is_none());
         drop(worker);
         let _ = rotation.poll(Some(&settings), true, start);
-        let _ = rotation.update(Message::Failed(stale, Some("bad.png".into())), start);
+        let _ = rotation.update(Message::Failed(stale), start);
         assert_eq!(rotation.pending, Some(start));
         assert!(rotation.cursor.is_none());
         let timeout = start + Duration::from_secs(30);

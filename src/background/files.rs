@@ -1,6 +1,8 @@
 //! Bounded wallpaper selection and decoding for the blocking worker.
+use super::selection;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -20,17 +22,7 @@ pub(super) enum Error {
     #[error("no PNG or JPEG files in wallpaper directory")]
     Empty,
     #[error("no readable wallpaper in this batch")]
-    Skipped(PathBuf),
-}
-
-impl Error {
-    /// Continue past a batch of bad files without changing the displayed wallpaper.
-    pub(super) fn resume_after(&self) -> Option<&Path> {
-        match self {
-            Self::Skipped(path) => Some(path),
-            Self::Directory(_) | Self::Empty => None,
-        }
-    }
+    Skipped,
 }
 
 #[derive(Debug, Clone)]
@@ -77,7 +69,7 @@ impl Entry {
         !matches!(self.status, Status::Failed(retry) if Instant::now() < retry)
     }
 
-    fn decode(&mut self, path: &Path) -> Option<Decoded> {
+    fn decode(&mut self, path: &Path) -> Option<(Handle, Summary)> {
         let matches = || Revision::read(path) == Some(self.revision);
         let pixels = matches()
             .then(|| picture::decode(path))
@@ -92,11 +84,10 @@ impl Entry {
             Status::New | Status::Failed(_) => palette::extract::analyze(&pixels),
         };
         self.status = Status::Ready(summary);
-        Some(Decoded {
-            path: path.to_owned(),
-            handle: Handle::from_rgba(pixels.width(), pixels.height(), pixels.into_raw()),
-            scheme: summary.scheme,
-        })
+        Some((
+            Handle::from_rgba(pixels.width(), pixels.height(), pixels.into_raw()),
+            summary,
+        ))
     }
 }
 
@@ -157,25 +148,39 @@ impl Catalog {
         after: Option<&Path>,
     ) -> Result<Decoded, Error> {
         self.scan(directory)?;
-        let mut error = Error::Empty;
-        let mut attempts = 0;
-        for wrapped in [false, true] {
-            for (path, entry) in &mut self.entries {
-                if after.is_some_and(|prev| path.as_path() <= prev) != wrapped || !entry.available()
-                {
-                    continue;
-                }
-                if let Some(decoded) = entry.decode(path) {
-                    return Ok(decoded);
-                }
-                error = Error::Skipped(path.clone());
-                attempts += 1;
-                if attempts == ATTEMPTS {
-                    return Err(error);
-                }
+        let random = RandomState::new();
+        self.choose(after, |path| random.hash_one(path))
+    }
+
+    fn choose(
+        &mut self,
+        previous: Option<&Path>,
+        rank: impl Fn(&Path) -> u64,
+    ) -> Result<Decoded, Error> {
+        let mut order: Vec<_> = self
+            .entries
+            .iter_mut()
+            .filter(|(_, entry)| entry.available())
+            .collect();
+        order.sort_by_cached_key(|(path, entry)| {
+            (
+                matches!(entry.status, Status::Failed(_)),
+                previous == Some(path.as_path()),
+                rank(path),
+            )
+        });
+        for (path, entry) in order.into_iter().take(ATTEMPTS) {
+            if let Some((handle, summary)) = entry.decode(path) {
+                let (paths, scheme) =
+                    selection::assign((path, summary), std::iter::empty(), &[previous], rank);
+                return Ok(Decoded {
+                    path: paths[0].to_owned(),
+                    handle,
+                    scheme,
+                });
             }
         }
-        Err(error)
+        Err(Error::Skipped)
     }
 }
 
@@ -235,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn rotation_wraps_and_reconciles_directory_changes() {
+    fn random_choice_respects_recent_history_and_directory_changes() {
         with_folder(|dir| {
             let mut catalog = Catalog::default();
             assert!(matches!(catalog.next(dir, None), Err(Error::Empty)));
@@ -245,11 +250,32 @@ mod tests {
             let image = RgbImage::new(2, 1);
             image.save(&c).unwrap();
             image.save(&a).unwrap();
-            assert_eq!(catalog.next(dir, None).unwrap().path, a);
+            assert_eq!(
+                catalog
+                    .scan(dir)
+                    .and_then(|_| catalog.choose(None, |_| 0))
+                    .unwrap()
+                    .path,
+                a
+            );
             image.save(&b).unwrap();
-            assert_eq!(catalog.next(dir, Some(&a)).unwrap().path, b);
+            assert_eq!(
+                catalog
+                    .scan(dir)
+                    .and_then(|_| catalog.choose(Some(&a), |_| 0))
+                    .unwrap()
+                    .path,
+                b
+            );
             fs::remove_file(&b).unwrap();
-            assert_eq!(catalog.next(dir, Some(&b)).unwrap().path, c);
+            assert_eq!(
+                catalog
+                    .scan(dir)
+                    .and_then(|_| catalog.choose(Some(&b), |path| if path == c { 0 } else { 1 }))
+                    .unwrap()
+                    .path,
+                c
+            );
             assert_eq!(catalog.next(dir, Some(&c)).unwrap().path, a);
         });
     }
@@ -304,8 +330,9 @@ mod tests {
                 .unwrap();
             let good = dir.join("valid.png");
             RgbImage::new(1, 1).save(&good).unwrap();
-            let error = catalog.next(dir, None).unwrap_err();
-            assert_eq!(catalog.next(dir, error.resume_after()).unwrap().path, good);
+            catalog.scan(dir).unwrap();
+            catalog.choose(None, |_| 0).unwrap_err();
+            assert_eq!(catalog.next(dir, None).unwrap().path, good);
         });
     }
 
@@ -317,7 +344,7 @@ mod tests {
             RgbImage::new(8193, 1).save(too_wide).unwrap();
             let disguised = dir.join("fake.png");
             fs::write(disguised, b"GIF89a").unwrap();
-            assert!(matches!(catalog.next(dir, None), Err(Error::Skipped(_))));
+            assert!(matches!(catalog.next(dir, None), Err(Error::Skipped)));
         });
     }
 
