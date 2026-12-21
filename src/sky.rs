@@ -26,8 +26,8 @@ const PHASES: [(&str, &[u8]); 8] = [
     ),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Phase(usize);
+#[derive(Clone, Copy)]
+struct Phase(f64);
 
 impl Phase {
     fn at(at: DateTime<Utc>) -> Self {
@@ -37,11 +37,29 @@ impl Phase {
             .single()
             .expect("valid reference date");
         let days = (at - epoch).num_seconds() as f64 / 86_400.;
-        Self(((days / LUNATION_DAYS).rem_euclid(1.) * 8.).round() as usize % 8)
+        Self((days / LUNATION_DAYS).rem_euclid(1.))
+    }
+
+    fn index(self) -> usize {
+        (self.0 * 8.).round() as usize % 8
     }
 
     fn image(self) -> svg::Handle {
-        svg::Handle::from_memory(PHASES[self.0].1)
+        svg::Handle::from_memory(PHASES[self.index()].1)
+    }
+
+    fn illustration(self) -> svg::Handle {
+        // The terminator projects onto the disk as half an ellipse.
+        let radius = 45. * (self.0 * std::f64::consts::TAU).cos();
+        let waxing = self.0 < 0.5;
+        let limb = u8::from(waxing);
+        let shadow = u8::from(waxing == (radius < 0.));
+        let light = format!(
+            r#"<path d="M50 5A45 45 0 0 {limb} 50 95A{:.3} 45 0 0 {shadow} 50 5" fill="url(#light)"/>"#,
+            radius.abs()
+        );
+        let svg = include_str!("sky/new.svg").replace("<!-- sunlight -->", &light);
+        svg::Handle::from_memory(svg.into_bytes())
     }
 }
 
@@ -52,6 +70,7 @@ pub struct Today {
     location: Option<Location>,
     phase: Phase,
     moon: svg::Handle,
+    illustration: svg::Handle,
     sun: Option<Events>,
 }
 
@@ -65,6 +84,7 @@ impl Today {
             location,
             phase,
             moon: phase.image(),
+            illustration: phase.illustration(),
             sun: location.map(|point| sun::events(day, point)),
         }
     }
@@ -78,18 +98,28 @@ impl Today {
             self.sun = location.map(|point| sun::events(self.day, point));
         }
         let phase = Phase::at(at.to_utc());
-        if self.phase != phase {
-            self.phase = phase;
+        if self.phase.index() != phase.index() {
             self.moon = phase.image();
         }
+        self.phase = phase;
+        self.illustration = phase.illustration();
     }
 
     pub fn moon(&self) -> svg::Handle {
         self.moon.clone()
     }
 
+    /// Sweep through the preceding quarter cycle and settle on the current phase.
+    pub fn calendar_moon(&self, progress: f32) -> svg::Handle {
+        if progress >= 1. {
+            return self.illustration.clone();
+        }
+        let remaining = f64::from(1. - progress);
+        Phase((self.phase.0 - 0.25 * remaining * remaining).rem_euclid(1.)).illustration()
+    }
+
     pub fn name(&self) -> &'static str {
-        PHASES[self.phase.0].0
+        PHASES[self.phase.index()].0
     }
 
     pub fn sun(&self) -> Option<Events> {
@@ -116,10 +146,14 @@ mod tests {
             ("2025-04-21T01:35:00Z", 6),
         ] {
             let at = DateTime::parse_from_rfc3339(stamp).unwrap().to_utc();
-            assert_eq!(Phase::at(at).0, index, "{stamp}");
+            assert_eq!(Phase::at(at).index(), index, "{stamp}");
             // An eighth lasts about 89 hours. Both samples must be inside it.
             for hours in [-20, 20] {
-                assert_eq!(Phase::at(at + TimeDelta::hours(hours)).0, index, "{stamp}");
+                assert_eq!(
+                    Phase::at(at + TimeDelta::hours(hours)).index(),
+                    index,
+                    "{stamp}"
+                );
             }
         }
     }

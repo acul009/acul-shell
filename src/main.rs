@@ -94,7 +94,6 @@ struct Shell {
     bars: HashMap<window::Id, bar::State>,
     clock: String,
     sky: sky::Today,
-    reveal: Option<(Instant, f32)>,
     workspaces: workspaces::Snapshot,
     tray: Option<Arc<Client>>,
     items: Vec<tray::Item>,
@@ -225,7 +224,6 @@ impl Shell {
             workspaces: workspaces::Snapshot::default(),
             clock: bar::format_clock(now.naive_local()),
             sky: sky::Today::new(now, None),
-            reveal: None,
         }
     }
 
@@ -254,7 +252,7 @@ impl Shell {
     fn subscription(&self, listener: ipc::Listener) -> Subscription<Message> {
         Subscription::batch([
             if self.apps.animating()
-                || self.reveal.is_some()
+                || matches!(self.menu.as_ref().map(|popup| &popup.content), Some(Content::Calendar(state)) if state.animating())
                 || self.bars.values().any(bar::State::animating)
             {
                 iced::time::every(Duration::from_millis(16)).map(Message::Frame)
@@ -389,7 +387,6 @@ impl Shell {
     }
 
     fn close_menu(&mut self) -> Task<Message> {
-        self.reveal = None;
         let Some(menu) = self.menu.take() else {
             return Task::none();
         };
@@ -663,13 +660,12 @@ impl Shell {
                 for bar in self.bars.values_mut() {
                     bar.tick(now);
                 }
-                if let Some((start, height)) = &mut self.reveal {
-                    let t = now.saturating_duration_since(*start).as_secs_f32() / 0.18;
-                    if t >= 1. {
-                        self.reveal = None;
-                    } else {
-                        *height = 600. * (1. - (1. - t).powi(3));
-                    }
+                if let Some(Popup {
+                    content: Content::Calendar(state),
+                    ..
+                }) = self.menu.as_mut()
+                {
+                    state.tick(now, &self.sky);
                 }
             }
             Message::Opened(id) => {
@@ -686,8 +682,8 @@ impl Shell {
                 }
                 if let Some(menu) = self.menu.as_mut().filter(|menu| menu.id == id) {
                     menu.opened = true;
-                    if matches!(menu.content, Content::Calendar(_)) {
-                        self.reveal = Some((Instant::now(), 1.));
+                    if let Content::Calendar(state) = &mut menu.content {
+                        state.open(Instant::now(), &self.sky);
                     }
                 } else {
                     self.bars.entry(id).or_default();
@@ -714,7 +710,6 @@ impl Shell {
                     }
                     if menu.id == id {
                         self.menu = None;
-                        self.reveal = None;
                     }
                 }
                 return surfaces;
@@ -825,10 +820,7 @@ impl Shell {
                 Content::Calendar(state) => {
                     let panel = container(opaque(
                         state
-                            .view(
-                                &self.sky,
-                                self.reveal.map_or(f32::INFINITY, |(_, height)| height),
-                            )
+                            .view(&self.sky)
                             .map(move |message| Message::Calendar(id, message)),
                     ))
                     .padding(iced::Padding::new(4.).top(bar::HEIGHT as f32))

@@ -1,4 +1,6 @@
 //! German month calendar for the clock popup.
+use std::time::Instant;
+
 use chrono::{Datelike, Months, NaiveDate};
 use iced::keyboard::key::Named;
 use iced::widget::{button, column, container, row, svg, text};
@@ -26,6 +28,13 @@ pub const WEEKDAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 pub struct State {
     month: NaiveDate,
     today: NaiveDate,
+    reveal: Option<Reveal>,
+}
+
+struct Reveal {
+    start: Instant,
+    height: f32,
+    moon: svg::Handle,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,7 +62,34 @@ impl State {
         Self {
             month: first(today),
             today,
+            reveal: None,
         }
+    }
+
+    pub fn open(&mut self, now: Instant, sky: &sky::Today) {
+        self.reveal = Some(Reveal {
+            start: now,
+            height: 1.,
+            moon: sky.calendar_moon(0.),
+        });
+    }
+
+    pub fn animating(&self) -> bool {
+        self.reveal.is_some()
+    }
+
+    pub fn tick(&mut self, now: Instant, sky: &sky::Today) {
+        let Some(reveal) = &mut self.reveal else {
+            return;
+        };
+        let elapsed = now.saturating_duration_since(reveal.start).as_secs_f32();
+        if elapsed >= 0.4 {
+            self.reveal = None;
+            return;
+        }
+        let t = (elapsed / 0.18).min(1.);
+        reveal.height = (600. * (1. - (1. - t).powi(3))).max(1.);
+        reveal.moon = sky.calendar_moon(elapsed / 0.4);
     }
 
     /// Follow midnight only when the user is viewing the current month.
@@ -78,7 +114,11 @@ impl State {
         self.month.with_day(index.checked_sub(offset)? + 1)
     }
 
-    pub fn view(&self, sky: &sky::Today, max_height: f32) -> Element<'_, Message> {
+    pub fn view(&self, sky: &sky::Today) -> Element<'_, Message> {
+        let (max_height, moon) = match &self.reveal {
+            Some(reveal) => (reveal.height, reveal.moon.clone()),
+            None => (f32::INFINITY, sky.calendar_moon(1.)),
+        };
         let title = format!(
             "{} {}",
             MONTHS[self.month.month0() as usize],
@@ -130,7 +170,7 @@ impl State {
             .style(button::subtle)
             .on_press(Message::Today);
         let mut content = column![
-            svg(sky.moon()).width(100).height(100),
+            svg(moon).width(100).height(100),
             text(format!("Heute · {}", sky.name()))
                 .size(15)
                 .color(palette::MUTED),
@@ -180,6 +220,29 @@ mod tests {
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    }
+
+    #[test]
+    fn moon_finishes_after_the_panel_without_animating_the_bar() {
+        use std::time::{Duration, Instant};
+
+        let now = chrono::Local::now();
+        let sky = crate::sky::Today::new(now, None);
+        let bar = sky.moon();
+        let mut state = State::new(now.date_naive());
+        let start = Instant::now();
+        state.open(start, &sky);
+        let initial = state.reveal.as_ref().unwrap().moon.clone();
+        state.tick(start + Duration::from_millis(200), &sky);
+        let midway = state.reveal.as_ref().unwrap();
+        assert_eq!(midway.height, 600.);
+        assert_ne!(midway.moon, initial);
+        assert_ne!(midway.moon, sky.calendar_moon(1.));
+        state.tick(start + Duration::from_millis(400), &sky);
+        assert!(!state.animating());
+        assert_eq!(sky.moon(), bar);
+        state.open(start + Duration::from_secs(1), &sky);
+        assert_eq!(state.reveal.as_ref().unwrap().moon, initial);
     }
 
     #[test]
