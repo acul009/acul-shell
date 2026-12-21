@@ -74,19 +74,24 @@ fn parse(info: Info, sinks: Vec<Record>, sources: Vec<Record>) -> Devices {
         .iter()
         .find(|d| Some(&d.id.name) == info.default_sink_name.as_ref())
         .map(|d| d.id.clone());
-    let input = sources
+    let inputs: Vec<_> = sources
         .into_iter()
-        .find(|d| {
-            Some(&d.name) == info.default_source_name.as_ref()
-                && !d.name.ends_with(".monitor")
+        .filter(|d| {
+            !d.name.ends_with(".monitor")
                 && d.monitor_source
                     .as_deref()
                     .is_none_or(|m| matches!(m, "" | "n/a" | "null" | "(null)"))
         })
-        .and_then(Record::device);
+        .filter_map(Record::device)
+        .collect();
+    let input = inputs
+        .iter()
+        .find(|d| Some(&d.id.name) == info.default_source_name.as_ref())
+        .map(|d| d.id.clone());
     Devices {
         outputs,
         output,
+        inputs,
         input,
         ..Default::default()
     }
@@ -167,8 +172,12 @@ async fn write(program: &Path, change: &Change) -> io::Result<()> {
             )
             .await?;
         }
-        Change::Select(id, _) => {
-            run(program, &["set-default-sink", &id.name]).await?;
+        Change::Select(t) => {
+            let action = match t.direction {
+                Direction::Input => "set-default-source",
+                Direction::Output => "set-default-sink",
+            };
+            run(program, &[action, &t.id.name]).await?;
         }
     }
     Ok(())
@@ -318,9 +327,11 @@ mod tests {
                 default_source_name: Some("capture".into()),
             },
             vec![fixture("sink.1", 1)],
-            vec![fake],
+            vec![fake, fixture("sink.1.monitor", 9), fixture("mic", 10)],
         );
         assert!(devices.input.is_none());
+        assert_eq!(devices.inputs.len(), 1);
+        assert_eq!(devices.inputs[0].id.name, "mic");
         let output = devices.current(Direction::Output).unwrap();
         assert_eq!(output.volume, 125);
         assert!(output.muted);
@@ -328,6 +339,37 @@ mod tests {
         assert!(fixture("--help", 1).device().is_none());
         assert!(fixture("good", u32::MAX).device().is_none());
         assert!(serde_json::from_str::<Record>("{}").is_err());
+    }
+
+    #[test]
+    fn microphone_selection_tracks_the_default_and_rejects_stale_requests() {
+        let snapshot = |name: &str| {
+            parse(
+                Info {
+                    default_sink_name: Some("speaker".into()),
+                    default_source_name: Some(name.into()),
+                },
+                vec![fixture("speaker", 1)],
+                vec![fixture("mic", 2), fixture("usb", 3)],
+            )
+        };
+        let mut devices = Devices::default();
+        let mut epoch = 0;
+        reconcile(&mut devices, snapshot("mic"), &mut epoch);
+        let output = Change::Select(devices.target(Direction::Output).unwrap());
+        let mic = devices.target(Direction::Input).unwrap();
+        let usb = Change::Select(crate::sound::Target {
+            id: devices.inputs[1].id.clone(),
+            ..mic.clone()
+        });
+        assert!(devices.accepts(&usb));
+        assert!(!usb.supersedes(&output));
+        assert!(usb.supersedes(&Change::Select(mic.clone())));
+        reconcile(&mut devices, snapshot("usb"), &mut epoch);
+        assert_eq!(devices.current(Direction::Input).unwrap().id.name, "usb");
+        assert!(devices.accepts(&output));
+        assert!(!devices.accepts(&usb));
+        assert!(!devices.accepts(&Change::Mute(mic, false)));
     }
 
     #[test]

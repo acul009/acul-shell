@@ -32,19 +32,25 @@ struct Device {
 struct Devices {
     outputs: Vec<Device>,
     output: Option<Id>,
-    input: Option<Device>,
+    inputs: Vec<Device>,
+    input: Option<Id>,
     epochs: [u64; 2],
 }
 
 impl Devices {
-    fn current(&self, direction: Direction) -> Option<&Device> {
+    fn choices(&self, direction: Direction) -> &[Device] {
         match direction {
-            Direction::Output => self
-                .outputs
-                .iter()
-                .find(|d| Some(&d.id) == self.output.as_ref()),
-            Direction::Input => self.input.as_ref(),
+            Direction::Output => &self.outputs,
+            Direction::Input => &self.inputs,
         }
+    }
+
+    fn current(&self, direction: Direction) -> Option<&Device> {
+        let id = match direction {
+            Direction::Output => self.output.as_ref()?,
+            Direction::Input => self.input.as_ref()?,
+        };
+        self.choices(direction).iter().find(|d| &d.id == id)
     }
 
     fn target(&self, direction: Direction) -> Option<Target> {
@@ -60,8 +66,9 @@ impl Devices {
             Change::Volume(t, _) | Change::Mute(t, _) => {
                 self.target(t.direction).as_ref() == Some(t)
             }
-            Change::Select(id, epoch) => {
-                *epoch == self.epochs[0] && self.outputs.iter().any(|d| &d.id == id)
+            Change::Select(t) => {
+                t.epoch == self.epochs[t.direction as usize]
+                    && self.choices(t.direction).iter().any(|d| d.id == t.id)
             }
         }
     }
@@ -78,16 +85,15 @@ struct Target {
 enum Change {
     Volume(Target, u8),
     Mute(Target, bool),
-    Select(Id, u64),
+    Select(Target),
 }
 
 impl Change {
     fn supersedes(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Volume(a, _), Self::Volume(b, _)) | (Self::Mute(a, _), Self::Mute(b, _)) => {
-                a.direction == b.direction
-            }
-            (Self::Select(..), Self::Select(..)) => true,
+            (Self::Volume(a, _), Self::Volume(b, _))
+            | (Self::Mute(a, _), Self::Mute(b, _))
+            | (Self::Select(a), Self::Select(b)) => a.direction == b.direction,
             _ => false,
         }
     }
@@ -244,6 +250,8 @@ impl State {
                 (Direction::Output, "Output"),
                 (Direction::Input, "Microphone"),
             ] {
+                let choices = self.devices.choices(direction);
+                let current = self.devices.current(direction);
                 if let (Some(device), Some(target)) =
                     (self.displayed(direction), self.devices.target(direction))
                 {
@@ -269,16 +277,18 @@ impl State {
                         ]
                         .spacing(6),
                     );
-                } else {
+                } else if choices.is_empty() {
                     body = body.push(
                         text(format!("{label} unavailable"))
                             .size(14)
                             .color(palette::MUTED),
                     );
+                } else {
+                    body = body.push(text(label));
                 }
-                if direction == Direction::Output && self.devices.outputs.len() > 1 {
-                    let options = column(self.devices.outputs.iter().map(|device| {
-                        let selected = self.devices.output.as_ref() == Some(&device.id);
+                if choices.len() > 1 || current.is_none() && !choices.is_empty() {
+                    let options = column(choices.iter().map(|device| {
+                        let selected = current.is_some_and(|d| d.id == device.id);
                         button(text(&device.label).size(14))
                             .width(Fill)
                             .padding(8)
@@ -287,10 +297,11 @@ impl State {
                             } else {
                                 button::subtle
                             })
-                            .on_press(Message(Event::Change(Change::Select(
-                                device.id.clone(),
-                                self.devices.epochs[0],
-                            ))))
+                            .on_press(Message(Event::Change(Change::Select(Target {
+                                direction,
+                                id: device.id.clone(),
+                                epoch: self.devices.epochs[direction as usize],
+                            }))))
                             .into()
                     }))
                     .spacing(4);
