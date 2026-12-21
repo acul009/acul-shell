@@ -1,8 +1,6 @@
 //! German month calendar for the clock popup.
 mod moon;
 
-use std::time::Instant;
-
 use chrono::{Datelike, Months, NaiveDate};
 use iced::keyboard::key::Named;
 use iced::widget::{button, column, container, row, text};
@@ -30,12 +28,6 @@ pub const WEEKDAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 pub struct State {
     month: NaiveDate,
     today: NaiveDate,
-    reveal: Option<Reveal>,
-}
-
-struct Reveal {
-    start: Instant,
-    height: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,32 +55,7 @@ impl State {
         Self {
             month: first(today),
             today,
-            reveal: None,
         }
-    }
-
-    pub fn open(&mut self, now: Instant) {
-        self.reveal = Some(Reveal {
-            start: now,
-            height: 1.,
-        });
-    }
-
-    pub fn animating(&self) -> bool {
-        self.reveal.is_some()
-    }
-
-    pub fn tick(&mut self, now: Instant) {
-        let Some(reveal) = &mut self.reveal else {
-            return;
-        };
-        let elapsed = now.saturating_duration_since(reveal.start).as_secs_f32();
-        if elapsed >= 0.18 {
-            self.reveal = None;
-            return;
-        }
-        let t = elapsed / 0.18;
-        reveal.height = (600. * (1. - (1. - t).powi(3))).max(1.);
     }
 
     /// Follow midnight only when the user is viewing the current month.
@@ -114,10 +81,6 @@ impl State {
     }
 
     pub fn view(&self, sky: &sky::Today) -> Element<'_, Message> {
-        let max_height = self
-            .reveal
-            .as_ref()
-            .map_or(f32::INFINITY, |reveal| reveal.height);
         let title = format!(
             "{} {}",
             MONTHS[self.month.month0() as usize],
@@ -193,7 +156,6 @@ impl State {
             content = content.push(solar);
         }
         container(content.push(today).padding(14))
-            .max_height(max_height)
             .clip(true)
             .width(328)
             .style(|_| container::background(palette::PANEL).border(border::rounded(14)))
@@ -219,17 +181,6 @@ mod tests {
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
-    }
-
-    #[test]
-    fn reveal_stops_after_the_panel_opens() {
-        let mut state = State::new(date(2026, 6, 1));
-        let start = std::time::Instant::now();
-        state.open(start);
-        state.tick(start + std::time::Duration::from_millis(90));
-        assert!(state.animating());
-        state.tick(start + std::time::Duration::from_millis(180));
-        assert!(!state.animating());
     }
 
     #[test]

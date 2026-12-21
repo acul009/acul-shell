@@ -264,11 +264,7 @@ impl Shell {
             .as_ref()
             .filter(|_| self.apps.animating())
             .map(|l| l.id);
-        let calendar = self.menu.as_ref().and_then(|popup| match &popup.content {
-            Content::Calendar(state) if state.animating() => Some(popup.id),
-            _ => None,
-        });
-        let frames = moving_bars.chain(launcher).chain(calendar).map(|id| {
+        let frames = moving_bars.chain(launcher).map(|id| {
             iced::time::every(Duration::from_millis(16))
                 .with(id)
                 .map(|(id, now)| Message::Frame(id, now))
@@ -686,12 +682,6 @@ impl Shell {
                     .is_some_and(|launcher| launcher.id == id)
                 {
                     self.apps.tick(now);
-                } else if let Some(Popup {
-                    content: Content::Calendar(state),
-                    ..
-                }) = self.menu.as_mut().filter(|menu| menu.id == id)
-                {
-                    state.tick(now);
                 }
             }
             Message::Opened(id) => {
@@ -708,9 +698,6 @@ impl Shell {
                 }
                 if let Some(menu) = self.menu.as_mut().filter(|menu| menu.id == id) {
                     menu.opened = true;
-                    if let Content::Calendar(state) = &mut menu.content {
-                        state.open(Instant::now());
-                    }
                 } else {
                     self.bars.entry(id).or_default();
                 }
