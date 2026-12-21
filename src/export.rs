@@ -23,6 +23,7 @@ enum Destination {
 enum Target {
     Disabled,
     Active(Scheme),
+    Backdrop(Scheme),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -64,11 +65,22 @@ struct Writer {
 }
 
 impl State {
-    pub fn sync(&mut self, niri: bool, alacritty: bool, scheme: Scheme) -> Task<Message> {
+    pub fn sync(&mut self, settings: &config::Settings, scheme: Scheme) -> Task<Message> {
+        let niri = if !settings.sync_niri {
+            Target::Disabled
+        } else if settings.background().is_some() {
+            Target::Backdrop(scheme)
+        } else {
+            Target::Active(scheme)
+        };
+        let terminal = if settings.sync_alacritty {
+            Target::Active(scheme)
+        } else {
+            Target::Disabled
+        };
         Task::batch([
-            self.niri.sync(Destination::Niri, niri, scheme),
-            self.alacritty
-                .sync(Destination::Alacritty, alacritty, scheme),
+            self.niri.sync(Destination::Niri, niri),
+            self.alacritty.sync(Destination::Alacritty, terminal),
         ])
     }
 
@@ -82,12 +94,7 @@ impl State {
 }
 
 impl Writer {
-    fn sync(&mut self, destination: Destination, enabled: bool, scheme: Scheme) -> Task<Message> {
-        let target = if enabled {
-            Target::Active(scheme)
-        } else {
-            Target::Disabled
-        };
+    fn sync(&mut self, destination: Destination, target: Target) -> Task<Message> {
         if self.desired.replace(target) == Some(target) {
             return Task::none();
         }
@@ -201,11 +208,12 @@ impl Destination {
     }
 
     fn render(self, target: Target) -> String {
-        let Target::Active(scheme) = target else {
-            return self.header().to_owned();
+        let scheme = match target {
+            Target::Disabled => return self.header().to_owned(),
+            Target::Active(scheme) | Target::Backdrop(scheme) => scheme,
         };
         match self {
-            Self::Niri => niri::render(scheme.primary()),
+            Self::Niri => niri::render(scheme.primary(), matches!(target, Target::Backdrop(_))),
             Self::Alacritty => terminal(
                 &hex(scheme.primary()),
                 &hex(scheme.foreground()),
@@ -277,6 +285,39 @@ mod tests {
     };
     use Destination::{Alacritty, Niri};
 
+    fn both_exports() -> crate::config::Settings {
+        let mut settings = crate::config::Settings::default();
+        settings.sync_niri = true;
+        settings.sync_alacritty = true;
+        settings
+    }
+
+    #[test]
+    fn switching_wallpaper_ownership_republishes_the_same_colors() {
+        let scheme = Scheme::default();
+        let plain = Target::Active(scheme);
+        let backdrop = Target::Backdrop(scheme);
+        let mut writer = super::Writer::default();
+        for target in [plain, backdrop, plain] {
+            assert_eq!(writer.sync(Niri, target).units(), 1);
+            let _ = writer.update(Niri, Event::Finished(target, Ok(())));
+            let kdl = Niri.render(target);
+            assert!(crate::niri::managed(&kdl));
+            assert_eq!(
+                kdl.contains("background-color \"#00000000\""),
+                target == backdrop
+            );
+            assert_eq!(
+                kdl.contains("place-within-backdrop true"),
+                target == backdrop
+            );
+        }
+        let edited = Niri
+            .render(backdrop)
+            .replace("acul-shell-background", "other");
+        assert!(!crate::niri::managed(&edited));
+    }
+
     #[test]
     fn generated_palettes_survive_round_trips_in_both_formats() {
         for r in (0..=255).step_by(17) {
@@ -308,23 +349,25 @@ mod tests {
 
     #[test]
     fn each_shared_palette_is_exported_once_per_destination() {
+        let settings = both_exports();
         let mut state = State::default();
         for scheme in [Scheme::default(), Scheme::from_seed([196, 164, 116])] {
-            assert_eq!(state.sync(true, true, scheme).units(), 2);
-            assert_eq!(state.sync(true, true, scheme).units(), 0);
+            assert_eq!(state.sync(&settings, scheme).units(), 2);
+            assert_eq!(state.sync(&settings, scheme).units(), 0);
             let done = || Event::Finished(Target::Active(scheme), Ok(()));
             assert_eq!(state.niri.update(Niri, done()).units(), 0);
             assert_eq!(state.alacritty.update(Alacritty, done()).units(), 0);
-            assert_eq!(state.sync(true, true, scheme).units(), 0);
+            assert_eq!(state.sync(&settings, scheme).units(), 0);
         }
     }
 
     #[test]
     fn terminal_publishes_while_niri_recovers_and_obsolete_retries_do_nothing() {
+        let mut settings = both_exports();
         let mut state = State::default();
         let first = Scheme::default();
         let next = Scheme::from_seed([196, 164, 116]);
-        let _ = state.sync(true, true, first);
+        let _ = state.sync(&settings, first);
         let failure = || Err(Error::File(std::io::Error::other("busy")).into());
         let task = state
             .niri
@@ -335,7 +378,8 @@ mod tests {
             .alacritty
             .update(Alacritty, Event::Finished(Target::Active(first), Ok(())));
         assert_eq!(state.alacritty.published, Some(Target::Active(first)));
-        let _ = state.sync(false, true, next);
+        settings.sync_niri = false;
+        let _ = state.sync(&settings, next);
         assert!(state.alacritty.writing);
         assert!(state.niri.writing);
         let _ = state
@@ -356,9 +400,9 @@ mod tests {
         let first = Scheme::default();
         let other = Scheme::from_seed([127, 180, 202]);
         let writer = &mut state.alacritty;
-        assert_eq!(writer.sync(Alacritty, true, first).units(), 1);
-        assert_eq!(writer.sync(Alacritty, true, other).units(), 0);
-        assert_eq!(writer.sync(Alacritty, false, other).units(), 0);
+        assert_eq!(writer.sync(Alacritty, Target::Active(first)).units(), 1);
+        assert_eq!(writer.sync(Alacritty, Target::Active(other)).units(), 0);
+        assert_eq!(writer.sync(Alacritty, Target::Disabled).units(), 0);
         assert_eq!(
             writer
                 .update(Alacritty, Event::Finished(Target::Active(first), Ok(())))
@@ -374,8 +418,8 @@ mod tests {
                 .units(),
             0
         );
-        assert_eq!(writer.sync(Alacritty, false, first).units(), 0);
-        assert_eq!(writer.sync(Alacritty, true, first).units(), 1);
+        assert_eq!(writer.sync(Alacritty, Target::Disabled).units(), 0);
+        assert_eq!(writer.sync(Alacritty, Target::Active(first)).units(), 1);
     }
 
     #[test]
@@ -429,11 +473,13 @@ mod tests {
         fs::create_dir(&directory).unwrap();
         let config = directory.join("config.kdl");
         fs::write(&config, format!(
-            "layout {{ focus-ring {{ active-color \"#AAFFAA\"; }}; }}\ninclude \"{}\" optional=true\n",Niri.name()
+            "layout {{ background-color \"#12120F\"; focus-ring {{ active-color \"#AAFFAA\"; }}; }}\ninclude \"{}\" optional=true\n",Niri.name()
         )).unwrap();
         for target in [
             Target::Disabled,
             Target::Active(Scheme::from_seed([127, 180, 202])),
+            Target::Backdrop(Scheme::from_seed([127, 180, 202])),
+            Target::Active(Scheme::default()),
             Target::Disabled,
         ] {
             Niri.write(&directory, target).unwrap();

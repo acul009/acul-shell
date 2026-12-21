@@ -1,6 +1,7 @@
 # Changes reload automatically. A rejected edit leaves the last valid settings active.
 # Add this top-level line after layout in the adjacent niri/config.kdl
 # include "~/.config/acul-shell/niri-colors.kdl" optional=true
+# With [background] enabled, this also keeps the wallpaper still across workspaces.
 sync_niri = false
 
 # Optional Alacritty cursor and selection colors. Enable first so the shell

@@ -580,11 +580,7 @@ impl Shell {
     fn sync_colors(&mut self) -> Task<Message> {
         let accent = self.background.presentation().scheme();
         self.exports
-            .sync(
-                self.settings.sync_niri,
-                self.settings.sync_alacritty,
-                accent,
-            )
+            .sync(&self.settings, accent)
             .map(Message::Export)
     }
 
