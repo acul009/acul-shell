@@ -10,6 +10,7 @@ mod controls;
 mod export;
 mod ipc;
 mod launcher;
+mod network;
 mod niri;
 mod notifications;
 mod palette;
@@ -111,6 +112,7 @@ struct Shell {
     tray: Option<Arc<Client>>,
     items: Vec<tray::Item>,
     toasts: notifications::toasts::State,
+    network: network::State,
     sound: sound::State,
     notices: Arc<notifications::Snapshot>,
     notification_client: Option<notifications::Client>,
@@ -134,6 +136,7 @@ enum Menu {
     Tray(String),
     Notifications,
     Sound,
+    Network,
     Session,
     Calendar,
 }
@@ -142,6 +145,7 @@ enum Content {
     Calendar(calendar::State),
     Notifications,
     Sound,
+    Network,
     Tray(menu::State),
     Session(session::State),
 }
@@ -237,6 +241,7 @@ enum Message {
     Tray(Option<Arc<Client>>, Vec<tray::Item>),
     Activate(ActivateRequest),
     OpenMenu(window::Id, Menu),
+    Network(network::Message),
     Sound(sound::Message),
     SoundMenu(window::Id, sound::Message),
     Notices(notifications::Event),
@@ -261,6 +266,7 @@ impl Shell {
             tray: None,
             items: Vec::new(),
             toasts: Default::default(),
+            network: Default::default(),
             sound: Default::default(),
             notices: Arc::default(),
             notification_client: None,
@@ -278,6 +284,15 @@ impl Shell {
 
     fn theme(&self, _id: window::Id) -> iced::Theme {
         self.background.presentation().theme()
+    }
+
+    fn network_menu(&self) -> Option<window::Id> {
+        self.menu
+            .as_ref()
+            .filter(|popup| {
+                matches!(popup.content, Content::Network) && popup.opened && popup.associated
+            })
+            .map(|p| p.id)
     }
 
     fn subscription(&self, listener: ipc::Listener) -> Subscription<Message> {
@@ -301,6 +316,9 @@ impl Shell {
             });
         Subscription::batch([
             Subscription::batch(frames),
+            self.network
+                .subscription(self.network_menu())
+                .map(Message::Network),
             Subscription::run(sound::listen).map(Message::Sound),
             Subscription::run(notifications::listen).map(Message::Notices),
             Subscription::run(config::listen).map(Message::Settings),
@@ -352,9 +370,11 @@ impl Shell {
                 .with(menu.id)
                 .filter_map(|(id, (source, key))| (id == source).then_some((id, key)));
                 match menu.content {
-                    Content::Sound | Content::Notifications => keys.filter_map(|(id, key)| {
-                        (key == keyboard::key::Named::Escape).then_some(Message::ClosePopup(id))
-                    }),
+                    Content::Network | Content::Sound | Content::Notifications => {
+                        keys.filter_map(|(id, key)| {
+                            (key == keyboard::key::Named::Escape).then_some(Message::ClosePopup(id))
+                        })
+                    }
                     Content::Session(_) => {
                         keys.map(|(id, key)| Message::Session(id, session::Message::Key(key)))
                     }
@@ -428,6 +448,7 @@ impl Shell {
                     Task::none(),
                 )
             }
+            Menu::Network => (Content::Network, Task::none()),
             Menu::Sound => (Content::Sound, Task::none()),
             Menu::Notifications => (Content::Notifications, Task::none()),
             Menu::Session => (Content::Session(session::State::default()), Task::none()),
@@ -621,6 +642,12 @@ impl Shell {
                 if self.launcher.as_ref().is_some_and(|l| l.id == id) {
                     return self.hide_launcher();
                 }
+            }
+            Message::Network(message) => {
+                return self
+                    .network
+                    .update(message, self.network_menu())
+                    .map(Message::Network);
             }
             Message::Sound(message) => self.sound.update(message),
             Message::SoundMenu(id, message) => {
@@ -967,10 +994,13 @@ impl Shell {
                         .map(move |command| Message::Notification(id, command));
                     return control_panel(id, 40., center);
                 }
+                Content::Network => {
+                    return control_panel(id, 68., self.network.view(id).map(Message::Network));
+                }
                 Content::Sound => {
                     return control_panel(
                         id,
-                        68.,
+                        96.,
                         self.sound
                             .view()
                             .map(move |msg| Message::SoundMenu(id, msg)),
@@ -1023,7 +1053,7 @@ impl Shell {
             self.workspaces.for_output(output),
             &self.items,
             self.sky.moon(),
-            controls::view(id, &self.notices, &self.sound),
+            controls::view(id, &self.notices, &self.sound, self.network.connected()),
         )
     }
 }

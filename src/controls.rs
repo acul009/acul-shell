@@ -3,7 +3,7 @@ use crate::{Menu, Message, bar, notifications, palette};
 use iced::widget::{button, container, row, space, stack, svg};
 use iced::{Element, Fill, border, window};
 
-const COUNT: i32 = 2;
+const COUNT: i32 = 3;
 const GAP: i32 = 4;
 pub const WIDTH: i32 = COUNT * bar::CONTENT_SIZE + (COUNT - 1) * GAP + 8;
 
@@ -48,6 +48,7 @@ pub fn view(
     id: window::Id,
     notices: &notifications::Snapshot,
     sound: &crate::sound::State,
+    connected: bool,
 ) -> Element<'static, Message> {
     let bell = if notices.dnd {
         include_bytes!("controls/quiet.svg").as_slice()
@@ -63,5 +64,11 @@ pub fn view(
     let speaker = iced::widget::mouse_area(control(id, Menu::Sound, sound.icon(), false))
         .on_middle_press(Message::Sound(crate::sound::Message::TOGGLE_MUTE))
         .on_scroll(|delta| Message::Sound(crate::sound::Message::wheel(delta)));
-    row![speaker, bell].spacing(GAP as f32).into()
+    let cable = if connected {
+        include_bytes!("controls/ethernet.svg").as_slice()
+    } else {
+        include_bytes!("controls/disconnected.svg").as_slice()
+    };
+    let ethernet = control(id, Menu::Network, svg::Handle::from_memory(cable), false);
+    row![speaker, ethernet, bell].spacing(GAP as f32).into()
 }
